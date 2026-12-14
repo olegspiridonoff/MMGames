@@ -17,6 +17,15 @@ use App\Controllers\AuthController;
 use App\Controllers\ThemesController;
 use App\Controllers\MusicTracksController;
 use App\Controllers\MoviesController;
+use App\Controllers\QuizController;
+use App\Controllers\LottoController;
+use App\Controllers\MelodyController;
+use App\Controllers\JeopardyController;
+use App\Controllers\VoiceShowController;
+use App\Controllers\GameController;
+use App\Controllers\MediaController;
+use App\Controllers\ExportController;
+use App\Controllers\SettingsController;
 
 // ============================================================
 // ПУБЛИЧНЫЕ МАРШРУТЫ (без авторизации)
@@ -33,30 +42,11 @@ $router->get('/api/v1/health', function (Request $request) {
 });
 
 // Настройки (публичный GET)
-$router->get('/api/v1/settings', function (Request $request) {
-    $db = Database::getInstance();
-    $settings = $db->fetchAll('SELECT setting_key, setting_value, setting_type FROM settings ORDER BY setting_key');
+$router->get('/api/v1/settings', [SettingsController::class, 'index']);
 
-    $result = [];
-    foreach ($settings as $row) {
-        $value = $row['setting_value'];
-        $result[$row['setting_key']] = match ($row['setting_type']) {
-            'number'  => is_numeric($value) ? (str_contains($value, '.') ? (float) $value : (int) $value) : $value,
-            'boolean' => filter_var($value, FILTER_VALIDATE_BOOLEAN),
-            'json'    => json_decode($value, true) ?? $value,
-            default   => $value,
-        };
-    }
-
-    Response::success($result);
-});
-
-// Медиа: дефолтное видео (публичный)
-$router->get('/api/v1/media/default-video', function (Request $request) {
-    Response::success([
-        'path' => getenv('DEFAULT_VIDEO_URL') ?: '/uploads/default/default_video.mp4',
-    ]);
-});
+// Медиа: дефолтные файлы (публичные)
+$router->get('/api/v1/media/default-video', [MediaController::class, 'defaultVideo']);
+$router->get('/api/v1/media/default-bg', [MediaController::class, 'defaultBg']);
 
 // Игровые сессии: публичный GET по ключу (для экрана проектора)
 $router->get('/api/v1/game-sessions/{session_key}', function (Request $request, string $session_key) {
@@ -93,6 +83,12 @@ $router->post('/api/v1/auth/jury', [AuthController::class, 'juryAuth']);
 
 $router->group('/api/v1', function (Router $router) {
 
+    // ---------- Настройки ----------
+    $router->put('/settings', [SettingsController::class, 'update']);
+
+    // ---------- Медиа ----------
+    $router->delete('/media/{type}/{filename}', [MediaController::class, 'delete']);
+
     // ---------- Тематики ----------
     $router->get('/themes', [ThemesController::class, 'index']);
     $router->get('/themes/{id}', [ThemesController::class, 'show']);
@@ -107,8 +103,6 @@ $router->group('/api/v1', function (Router $router) {
     $router->post('/music-tracks', [MusicTracksController::class, 'store']);
     $router->put('/music-tracks/{id}', [MusicTracksController::class, 'update']);
     $router->delete('/music-tracks/{id}', [MusicTracksController::class, 'destroy']);
-
-    // Загрузка медиа
     $router->post('/music-tracks/{id}/upload/track', [MusicTracksController::class, 'uploadTrack']);
     $router->post('/music-tracks/{id}/upload/video', [MusicTracksController::class, 'uploadVideo']);
     $router->post('/music-tracks/{id}/upload/midi', [MusicTracksController::class, 'uploadMidi']);
@@ -122,30 +116,80 @@ $router->group('/api/v1', function (Router $router) {
     $router->post('/movies', [MoviesController::class, 'store']);
     $router->put('/movies/{id}', [MoviesController::class, 'update']);
     $router->delete('/movies/{id}', [MoviesController::class, 'destroy']);
-
-    // Загрузка медиа
     $router->post('/movies/{id}/upload/video', [MoviesController::class, 'uploadVideo']);
     $router->post('/movies/{id}/upload/screenshot', [MoviesController::class, 'uploadScreenshot']);
 
-    // ---------- Настройки (PUT — защищён) ----------
-    $router->put('/settings', function (Request $request) {
-        $db = Database::getInstance();
-        $data = $request->input();
+    // ---------- Вопросы квиза ----------
+    $router->get('/quiz-questions', [QuizController::class, 'listQuestions']);
+    $router->post('/quiz-questions/music', [QuizController::class, 'createMusicQuestion']);
+    $router->post('/quiz-questions/movie', [QuizController::class, 'createMovieQuestion']);
+    $router->put('/quiz-questions/{id}', [QuizController::class, 'updateQuestion']);
+    $router->delete('/quiz-questions/{id}', [QuizController::class, 'deleteQuestion']);
 
-        if (!is_array($data) || empty($data)) {
-            Response::error('No settings provided', 400);
-            return;
-        }
+    // ---------- Сессии квиза ----------
+    $router->get('/quiz-sessions', [QuizController::class, 'listSessions']);
+    $router->get('/quiz-sessions/{id}', [QuizController::class, 'showSession']);
+    $router->post('/quiz-sessions', [QuizController::class, 'createSession']);
+    $router->put('/quiz-sessions/{id}', [QuizController::class, 'updateSession']);
+    $router->delete('/quiz-sessions/{id}', [QuizController::class, 'deleteSession']);
+    $router->post('/quiz-sessions/{id}/auto-generate', [QuizController::class, 'autoGenerate']);
+    $router->get('/quiz-sessions/{id}/print-blanks', [QuizController::class, 'printBlanks']);
 
-        foreach ($data as $key => $value) {
-            $db->execute(
-                'INSERT INTO settings (setting_key, setting_value) VALUES (:key, :value) 
-                 ON DUPLICATE KEY UPDATE setting_value = :value2',
-                [':key' => $key, ':value' => (string) $value, ':value2' => (string) $value]
-            );
-        }
+    // ---------- Лото ----------
+    $router->get('/lotto-sessions', [LottoController::class, 'index']);
+    $router->get('/lotto-sessions/{id}', [LottoController::class, 'show']);
+    $router->post('/lotto-sessions', [LottoController::class, 'store']);
+    $router->put('/lotto-sessions/{id}', [LottoController::class, 'update']);
+    $router->delete('/lotto-sessions/{id}', [LottoController::class, 'destroy']);
+    $router->post('/lotto-sessions/{id}/generate-cards', [LottoController::class, 'generateCards']);
+    $router->get('/lotto-sessions/{id}/cards', [LottoController::class, 'listCards']);
+    $router->get('/lotto-sessions/{id}/print-cards', [LottoController::class, 'printCards']);
 
-        Response::success(['updated' => true]);
-    });
+    // ---------- Угадай мелодию ----------
+    $router->get('/melody-sessions', [MelodyController::class, 'index']);
+    $router->get('/melody-sessions/{id}', [MelodyController::class, 'show']);
+    $router->post('/melody-sessions', [MelodyController::class, 'store']);
+    $router->put('/melody-sessions/{id}', [MelodyController::class, 'update']);
+    $router->delete('/melody-sessions/{id}', [MelodyController::class, 'destroy']);
+    $router->post('/melody-sessions/{id}/auto-generate', [MelodyController::class, 'autoGenerate']);
 
-}, [AuthMiddleware::class]); // Все маршруты в группе требуют авторизацию
+    // ---------- Своя игра ----------
+    $router->get('/jeopardy-packs', [JeopardyController::class, 'listPacks']);
+    $router->get('/jeopardy-packs/{id}', [JeopardyController::class, 'showPack']);
+    $router->post('/jeopardy-packs', [JeopardyController::class, 'createPack']);
+    $router->put('/jeopardy-packs/{id}', [JeopardyController::class, 'updatePack']);
+    $router->delete('/jeopardy-packs/{id}', [JeopardyController::class, 'deletePack']);
+    $router->post('/jeopardy-packs/{id}/topics', [JeopardyController::class, 'createTopic']);
+    $router->put('/jeopardy-topics/{id}', [JeopardyController::class, 'updateTopic']);
+    $router->delete('/jeopardy-topics/{id}', [JeopardyController::class, 'deleteTopic']);
+    $router->post('/jeopardy-topics/{id}/questions', [JeopardyController::class, 'createQuestion']);
+    $router->put('/jeopardy-questions/{id}', [JeopardyController::class, 'updateQuestion']);
+    $router->delete('/jeopardy-questions/{id}', [JeopardyController::class, 'deleteQuestion']);
+    $router->post('/jeopardy-packs/{id}/auto-generate', [JeopardyController::class, 'autoGenerate']);
+
+    // ---------- Шоу Голос ----------
+    $router->get('/voice-sessions', [VoiceShowController::class, 'index']);
+    $router->get('/voice-sessions/{id}', [VoiceShowController::class, 'show']);
+    $router->post('/voice-sessions', [VoiceShowController::class, 'store']);
+    $router->put('/voice-sessions/{id}', [VoiceShowController::class, 'update']);
+    $router->delete('/voice-sessions/{id}', [VoiceShowController::class, 'destroy']);
+    $router->post('/voice-sessions/{id}/performances', [VoiceShowController::class, 'createPerformance']);
+    $router->put('/voice-performances/{id}', [VoiceShowController::class, 'updatePerformance']);
+    $router->delete('/voice-performances/{id}', [VoiceShowController::class, 'deletePerformance']);
+    $router->post('/voice-performances/{id}/upload-audio', [VoiceShowController::class, 'uploadAudio']);
+    $router->post('/voice-performances/{id}/jury-score', [VoiceShowController::class, 'addJuryScore']);
+    $router->get('/voice-sessions/{id}/leaderboard', [VoiceShowController::class, 'leaderboard']);
+
+    // ---------- Игровые сессии (защищённые операции) ----------
+    $router->post('/game-sessions', [GameController::class, 'create']);
+    $router->put('/game-sessions/{session_key}/state', [GameController::class, 'updateState']);
+    $router->put('/game-sessions/{session_key}/teams', [GameController::class, 'updateTeams']);
+    $router->put('/game-sessions/{session_key}/status', [GameController::class, 'updateStatus']);
+    $router->post('/game-sessions/{session_key}/jeopardy/answer', [GameController::class, 'jeopardyAnswer']);
+
+    // ---------- Экспорт ----------
+    $router->get('/export/quiz-blanks/{session_id}', [ExportController::class, 'quizBlanks']);
+    $router->get('/export/lotto-cards/{session_id}', [ExportController::class, 'lottoCards']);
+    $router->get('/export/jeopardy/{pack_id}', [ExportController::class, 'jeopardyPack']);
+
+}, [AuthMiddleware::class]);

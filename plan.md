@@ -1558,17 +1558,23 @@ async function recordAsWav(): Promise<Blob> {
 | 3.7 | Обновлённые маршруты | `public/api/config/routes.php` | ✅ |
 | 3.8 | PHP 8.5 совместимость | `public/api/config/database.php`, `Core/Database.php` | ✅ |
 
-#### Часть 2: Вопросы квиза и игровые сессии (следующая)
+#### Часть 2: Игровые режимы и экспорт ✅ ЗАВЕРШЕНА
 
-| # | Задача |
-|---|--------|
-| 3.9 | Controllers: QuizQuestions, QuizSessions |
-| 3.10 | Controllers: LottoSessions, LottoCards |
-| 3.11 | Controllers: MelodySessions |
-| 3.12 | Controllers: JeopardyPacks, Topics, Questions |
-| 3.13 | Controllers: VoiceSessions, Performances |
-| 3.14 | Controllers: GameSessions |
-| 3.15 | Controllers: Media, Export |
+| # | Задача | Файлы | Статус |
+|---|--------|-------|--------|
+| 3.9 | QuizController (вопросы, сессии, автогенерация, печать) | `Controllers/QuizController.php` | ✅ |
+| 3.10 | LottoController (сессии, билеты 6×5, печать) | `Controllers/LottoController.php` | ✅ |
+| 3.11 | MelodyController (3 тура + суперигра) | `Controllers/MelodyController.php` | ✅ |
+| 3.12 | JeopardyController (пакеты, темы, вопросы, спецметки) | `Controllers/JeopardyController.php` | ✅ |
+| 3.13 | VoiceShowController (сессии, выступления, ИИ-оценка, жюри) | `Controllers/VoiceShowController.php` | ✅ |
+| 3.14 | GameController (состояние, команды, шаги) | `Controllers/GameController.php` | ✅ |
+| 3.15 | MediaController, ExportController, SettingsController | `Controllers/Media*.php`, `Export*.php`, `Settings*.php` | ✅ |
+| 3.16 | Обновлённые маршруты (все эндпоинты) | `config/routes.php` | ✅ |
+
+**⚠️ Правки PHP 8.5 + Windows/IIS (применены):**
+- `FileUploader::moveFile()` — только `copy()` + `unlink()` (без `rename()`)
+- `FileUploader::detectMimeType()` — удалён `finfo_close()` (deprecated)
+- `WorkerRunner::execute()` — массив в `proc_open()` + `PYTHONIOENCODING=utf-8`
 
 ### Этап 4: Python-воркеры
 
