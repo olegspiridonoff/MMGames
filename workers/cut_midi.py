@@ -69,53 +69,84 @@ def find_melodic_track(midi: mido.MidiFile, track_index: Optional[int] = None) -
     return best_track_idx, midi.tracks[best_track_idx]
 
 
-def extract_melodic_notes(track, collapse_chords: bool = True) -> List[Tuple[int, int, int]]:
+def extract_melodic_notes(track, collapse_chords: bool = True) -> List[Tuple[int, int, int, int]]:
     """
-    Извлечь мелодические ноты из дорожки.
+    Извлечь мелодические ноты из дорожки с реальной длительностью.
     
     Args:
         track: MIDI-дорожка
         collapse_chords: Схлопывать аккорды (одновременные ноты -> самая высокая)
     
     Returns:
-        Список (tick, note, velocity)
+        Список (tick, note, velocity, duration_ticks)
     """
     notes = []
     current_tick = 0
     
-    # Собираем все note_on с группировкой по тику
-    notes_by_tick = {}
+    # Отслеживаем активные ноты для расчёта длительности
+    active_notes = {}  # note -> (start_tick, velocity)
+    
+    # Собираем все события с группировкой по тику
+    events_by_tick = {}
     
     for msg in track:
         current_tick += msg.time
         
-        if msg.type == 'note_on' and msg.velocity > 0 and msg.channel != 9:
-            if current_tick not in notes_by_tick:
-                notes_by_tick[current_tick] = []
-            notes_by_tick[current_tick].append((msg.note, msg.velocity))
-    
-    # Обрабатываем каждый тик
-    for tick in sorted(notes_by_tick.keys()):
-        chord_notes = notes_by_tick[tick]
+        if msg.channel == 9:  # Пропускаем ударные
+            continue
         
-        if collapse_chords and len(chord_notes) > 1:
+        if msg.type == 'note_on' and msg.velocity > 0:
+            if current_tick not in events_by_tick:
+                events_by_tick[current_tick] = []
+            events_by_tick[current_tick].append(('on', msg.note, msg.velocity))
+        elif msg.type == 'note_off' or (msg.type == 'note_on' and msg.velocity == 0):
+            if current_tick not in events_by_tick:
+                events_by_tick[current_tick] = []
+            events_by_tick[current_tick].append(('off', msg.note, 0))
+    
+    # Обрабатываем события по порядку
+    for tick in sorted(events_by_tick.keys()):
+        events = events_by_tick[tick]
+        
+        # Сначала обрабатываем note_off (завершаем активные ноты)
+        for event_type, note, velocity in events:
+            if event_type == 'off' and note in active_notes:
+                start_tick, vel = active_notes[note]
+                duration = tick - start_tick
+                notes.append((start_tick, note, vel, duration))
+                del active_notes[note]
+        
+        # Затем обрабатываем note_on
+        note_on_events = [e for e in events if e[0] == 'on']
+        
+        if collapse_chords and len(note_on_events) > 1:
             # Берём самую высокую ноту
-            highest_note = max(chord_notes, key=lambda x: x[0])
-            notes.append((tick, highest_note[0], highest_note[1]))
-        else:
+            highest_note = max(note_on_events, key=lambda x: x[1])
+            active_notes[highest_note[1]] = (tick, highest_note[2])
+        elif note_on_events:
             # Берём первую ноту (или единственную)
-            notes.append((tick, chord_notes[0][0], chord_notes[0][1]))
+            active_notes[note_on_events[0][1]] = (tick, note_on_events[0][2])
+    
+    # Закрываем оставшиеся активные ноты (если трек оборвался)
+    if active_notes:
+        max_tick = max(tick for tick in events_by_tick.keys()) if events_by_tick else 0
+        for note, (start_tick, vel) in active_notes.items():
+            duration = max(100, max_tick - start_tick)  # Минимум 100 тиков
+            notes.append((start_tick, note, vel, duration))
+    
+    # Сортируем по времени начала
+    notes.sort(key=lambda x: x[0])
     
     return notes
 
 
-def create_midi_with_notes(original_midi: mido.MidiFile, notes: List[Tuple[int, int, int]], output_path: str):
+def create_midi_with_notes(original_midi: mido.MidiFile, notes: List[Tuple[int, int, int, int]], output_path: str):
     """
     Создать новый MIDI-файл с указанными нотами.
     
     Args:
         original_midi: Оригинальный MIDI (для копирования темпа)
-        notes: Список (tick, note, velocity)
+        notes: Список (tick, note, velocity, duration_ticks)
         output_path: Путь для сохранения
     """
     if not notes:
@@ -130,28 +161,30 @@ def create_midi_with_notes(original_midi: mido.MidiFile, notes: List[Tuple[int, 
     for track in original_midi.tracks:
         for msg in track:
             if msg.type == 'set_tempo':
-                new_track.append(mido.Message('set_tempo', tempo=msg.tempo, time=0))
+                new_track.append(mido.MetaMessage('set_tempo', tempo=msg.tempo, time=0))
                 break
         else:
             continue
         break
     
-    # Добавляем ноты
+    # Собираем все события (note_on и note_off) с их тиками
+    events = []
+    for tick, note, velocity, duration in notes:
+        events.append((tick, 'on', note, velocity))
+        events.append((tick + duration, 'off', note, 0))
+    
+    # Сортируем по времени
+    events.sort(key=lambda x: x[0])
+    
+    # Добавляем события в трек
     prev_tick = 0
-    for i, (tick, note, velocity) in enumerate(notes):
-        # note_on
+    for tick, event_type, note, velocity in events:
         delta_tick = tick - prev_tick
-        new_track.append(mido.Message('note_on', note=note, velocity=velocity, time=delta_tick))
-        
-        # note_off (через 100 тиков или до следующей ноты)
-        if i < len(notes) - 1:
-            next_tick = notes[i + 1][0]
-            duration = min(100, next_tick - tick)
+        if event_type == 'on':
+            new_track.append(mido.Message('note_on', note=note, velocity=velocity, time=delta_tick))
         else:
-            duration = 100  # Последняя нота
-        
-        new_track.append(mido.Message('note_off', note=note, velocity=0, time=duration))
-        prev_tick = tick + duration
+            new_track.append(mido.Message('note_off', note=note, velocity=0, time=delta_tick))
+        prev_tick = tick
     
     # Сохраняем
     new_midi.save(output_path)
@@ -223,7 +256,8 @@ def main():
             # Нормализуем тики (начинаем с 0)
             if selected_notes:
                 first_tick = selected_notes[0][0]
-                normalized_notes = [(tick - first_tick, note, vel) for tick, note, vel in selected_notes]
+                # Формат: (tick, note, velocity, duration)
+                normalized_notes = [(tick - first_tick, note, vel, dur) for tick, note, vel, dur in selected_notes]
             else:
                 normalized_notes = []
             

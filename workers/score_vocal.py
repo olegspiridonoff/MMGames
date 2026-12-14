@@ -125,6 +125,9 @@ def align_vocal_to_reference(
     Октавная инвариантность: при сравнении питча учитываем сдвиг ±12 полутонов,
     чтобы мужской и женский вокал оценивались одинаково.
     
+    Компенсация задержки микрофона: вычисляем сдвиг между началом первой ноты
+    эталона и первым вокализованным кадром вокала (если в пределах ±3 сек).
+    
     Returns:
         Словарь с метриками
     """
@@ -157,6 +160,16 @@ def align_vocal_to_reference(
             'voiced_frames': 0
         }
     
+    # Компенсация задержки микрофона
+    # Вычисляем сдвиг между началом первой ноты эталона и первым вокализованным кадром
+    first_ref_start = reference_melody[0][0]
+    first_vocal_time = vocal_times[voiced_indices[0]]
+    time_offset = first_ref_start - first_vocal_time
+    
+    # Применяем сдвиг только если он в пределах ±3 секунд
+    if abs(time_offset) <= 3.0:
+        vocal_times = vocal_times + time_offset
+    
     # Для каждого вокализованного кадра находим ближайшую эталонную ноту по времени
     total_frames = len(vocal_f0)
     voiced_frames = len(voiced_indices)
@@ -179,17 +192,27 @@ def align_vocal_to_reference(
         for ref_idx, (ref_start, ref_end, ref_pitch) in enumerate(reference_melody):
             # Проверяем, попадает ли вокальный кадр в диапазон ноты
             if ref_start <= vocal_time <= ref_end:
-                time_diff = abs(vocal_time - (ref_start + ref_end) / 2)
+                # Попадание в длительность ноты — идеальный тайминг
+                time_diff = 0.0
                 if time_diff < best_time_diff:
                     best_time_diff = time_diff
                     best_ref_note = (ref_idx, ref_start, ref_end, ref_pitch)
-            elif vocal_time < ref_start:
-                # Вокал раньше ноты — считаем расстояние до начала
-                time_diff = ref_start - vocal_time
+            else:
+                # Кадр попал в паузу — считаем расстояние до ближайшей границы ноты
+                if vocal_time < ref_start:
+                    # Вокал раньше ноты
+                    time_diff = ref_start - vocal_time
+                else:
+                    # Вокал позже ноты
+                    time_diff = vocal_time - ref_end
+                
                 if time_diff < best_time_diff:
                     best_time_diff = time_diff
                     best_ref_note = (ref_idx, ref_start, ref_end, ref_pitch)
-                break  # Дальше ноты ещё дальше
+                
+                # Оптимизация: если вокал уже прошёл ноту, дальше ноты будут ещё дальше
+                if vocal_time > ref_end:
+                    continue
         
         if best_ref_note is None:
             continue

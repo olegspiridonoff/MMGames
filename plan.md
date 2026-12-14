@@ -1595,7 +1595,30 @@ async function recordAsWav(): Promise<Blob> {
 7. `JeopardyController::autoGenerate` — один запрос на тему вместо цикла
 8. `MediaController::delete` — `midi-full` → `midi/full`, `midi-cuts` → `midi/cuts`
 
-### Этап 5: Админ-панель и печатные формы
+### Этап 5: Админ-панель и печатные формы (в процессе)
+
+#### Часть 1: Каркас, Авторизация, Справочники ✅ ЗАВЕРШЕНА
+
+| # | Задача | Файлы | Статус |
+|---|--------|-------|--------|
+| 5.1 | Конфигурация проекта | `package.json`, `vite.config.ts`, `tailwind.config.js`, `tsconfig.json`, `postcss.config.js`, `index.html` | ✅ |
+| 5.2 | API клиент с авторизацией | `src/shared/utils/api.ts` | ✅ |
+| 5.3 | WAV-энкодер для записи вокала | `src/shared/utils/wavEncoder.ts` | ✅ |
+| 5.4 | TypeScript-типы для всех сущностей | `src/shared/types/*.ts` (9 файлов) | ✅ |
+| 5.5 | Точка входа и роутинг | `src/App.tsx`, `src/main.tsx` | ✅ |
+| 5.6 | Стили (Tailwind + Print) | `src/styles/globals.css`, `src/styles/print.css` | ✅ |
+| 5.7 | Авторизация (хук + страница) | `src/admin/hooks/useAuth.ts`, `src/admin/pages/LoginPage.tsx` | ✅ |
+| 5.8 | Layout (Sidebar, Header, AdminLayout) | `src/admin/components/Layout/*.tsx` | ✅ |
+| 5.9 | Dashboard | `src/admin/pages/Dashboard.tsx` | ✅ |
+| 5.10 | ThemesPage (полноценный CRUD) | `src/admin/pages/ThemesPage.tsx` | ✅ |
+
+**⚠️ 4 правки Python-воркеров (применены перед Этапом 5):**
+1. `cut_midi.py`: `mido.Message` → `mido.MetaMessage` для `set_tempo`
+2. `cut_midi.py`: извлечение реальной длительности нот (пары `note_on`/`note_off`), убрано ограничение 100 тиков
+3. `score_vocal.py`: компенсация задержки микрофона (±3 сек)
+4. `score_vocal.py`: точный расчёт `time_diff` (0.0 при попадании в ноту, расстояние до границ в паузе)
+
+#### Часть 2: Страницы треков, фильмов, сборка квиза/лото (следующая)
 
 ### Этап 6: Игровые экраны
 

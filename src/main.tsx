@@ -1,6 +1,17 @@
-import React from "react";
-import ReactDOM from "react-dom/client";
-import "./index.css";
-import App from "./App.tsx";
+/**
+ * main.tsx — точка входа приложения.
+ */
 
-ReactDOM.createRoot(document.getElementById("root")!).render(<App />);
+import { createRoot } from 'react-dom/client';
+import App from './App';
+import './styles/globals.css';
+import './styles/print.css';
+
+const container = document.getElementById('root');
+
+if (!container) {
+  throw new Error('Root element not found');
+}
+
+const root = createRoot(container);
+root.render(<App />);

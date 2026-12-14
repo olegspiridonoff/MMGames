@@ -1,6 +1,8 @@
 # Зависимости
 node_modules/
 vendor/
+venv/
+.venv/
 
 # Переменные окружения
 .env
