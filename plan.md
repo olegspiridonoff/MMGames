@@ -1576,7 +1576,24 @@ async function recordAsWav(): Promise<Blob> {
 - `FileUploader::detectMimeType()` — удалён `finfo_close()` (deprecated)
 - `WorkerRunner::execute()` — массив в `proc_open()` + `PYTHONIOENCODING=utf-8`
 
-### Этап 4: Python-воркеры
+### Этап 4: Python-воркеры ✅ ЗАВЕРШЁН
+
+| # | Задача | Файлы | Статус |
+|---|--------|-------|--------|
+| 4.1 | `requirements.txt` | `workers/requirements.txt` | ✅ |
+| 4.2 | `cut_midi.py` — нарезка MIDI | `workers/cut_midi.py` | ✅ |
+| 4.3 | `score_vocal.py` — оценка вокала (октавная инвариантность) | `workers/score_vocal.py` | ✅ |
+| 4.4 | `README.md` — инструкция по установке и тестированию | `workers/README.md` | ✅ |
+
+**⚠️ 8 точечных исправлений PHP (применены перед Этапом 4):**
+1. `QuizController::autoGenerate` — `:limit` → `?` (исправление HY093)
+2. `MusicTracksController::recutMidi` — SELECT → delete файлов → DELETE FROM
+3. `GameController::jeopardyAnswer` — вычитание при неверном ответе + `answered_question_ids` в state
+4. `VoiceShowController::uploadAudio` — прямой доступ к `$scoreResult['score']`
+5. `ThemesController::generateSlug` — транслитерация кириллицы
+6. `LottoController::fillToNinety` — `:limit` → `?` (исправление HY093)
+7. `JeopardyController::autoGenerate` — один запрос на тему вместо цикла
+8. `MediaController::delete` — `midi-full` → `midi/full`, `midi-cuts` → `midi/cuts`
 
 ### Этап 5: Админ-панель и печатные формы
 

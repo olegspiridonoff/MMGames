@@ -473,59 +473,52 @@ class JeopardyController
                 $values[] = $v;
             }
 
-            foreach ($values as $value) {
-                if ($type === 'music') {
-                    // Берём случайный трек с вопросами из этой тематики
-                    $track = $db->fetch(
-                        "SELECT q.id, q.question_text, q.answer_text, mt.id as track_id, mt.title, mt.artist 
-                         FROM music_track_questions q 
-                         JOIN music_tracks mt ON q.music_track_id = mt.id 
-                         JOIN music_track_themes mtt ON mt.id = mtt.music_track_id 
-                         WHERE mtt.theme_id = :theme_id 
-                           AND q.id NOT IN (
-                               SELECT source_question_id FROM quiz_session_questions WHERE question_type = 'music'
-                           )
-                         ORDER BY RAND() LIMIT 1",
-                        [':theme_id' => $theme['id']]
-                    );
+            // Выбираем сразу $questionsPerTopic уникальных случайных вопросов одним запросом
+            if ($type === 'music') {
+                $questions = $db->fetchAll(
+                    "SELECT q.id, q.question_text, q.answer_text, mt.id as track_id 
+                     FROM music_track_questions q 
+                     JOIN music_tracks mt ON q.music_track_id = mt.id 
+                     JOIN music_track_themes mtt ON mt.id = mtt.music_track_id 
+                     WHERE mtt.theme_id = ?
+                     ORDER BY RAND() 
+                     LIMIT ?",
+                    [$theme['id'], $questionsPerTopic]
+                );
 
-                    if ($track) {
+                // Раскладываем вопросы по стоимостям
+                foreach ($values as $index => $value) {
+                    if (isset($questions[$index])) {
+                        $q = $questions[$index];
                         $db->insert(
                             'INSERT INTO jeopardy_questions 
                              (jeopardy_topic_id, value, question_text, answer_text, linked_music_track_id) 
-                             VALUES (:topic_id, :value, :question, :answer, :track_id)',
-                            [
-                                ':topic_id' => $topicId,
-                                ':value'    => $value,
-                                ':question' => $track['question_text'],
-                                ':answer'   => $track['answer_text'],
-                                ':track_id' => $track['track_id'],
-                            ]
+                             VALUES (?, ?, ?, ?, ?)',
+                            [$topicId, $value, $q['question_text'], $q['answer_text'], $q['track_id']]
                         );
                     }
-                } else {
-                    $movie = $db->fetch(
-                        "SELECT q.id, q.question_text, q.answer_text, m.id as movie_id, m.title 
-                         FROM movie_questions q 
-                         JOIN movies m ON q.movie_id = m.id 
-                         JOIN movie_themes mt ON m.id = mt.movie_id 
-                         WHERE mt.theme_id = :theme_id 
-                         ORDER BY RAND() LIMIT 1",
-                        [':theme_id' => $theme['id']]
-                    );
+                }
+            } else {
+                $questions = $db->fetchAll(
+                    "SELECT q.id, q.question_text, q.answer_text, m.id as movie_id 
+                     FROM movie_questions q 
+                     JOIN movies m ON q.movie_id = m.id 
+                     JOIN movie_themes mt ON m.id = mt.movie_id 
+                     WHERE mt.theme_id = ?
+                     ORDER BY RAND() 
+                     LIMIT ?",
+                    [$theme['id'], $questionsPerTopic]
+                );
 
-                    if ($movie) {
+                // Раскладываем вопросы по стоимостям
+                foreach ($values as $index => $value) {
+                    if (isset($questions[$index])) {
+                        $q = $questions[$index];
                         $db->insert(
                             'INSERT INTO jeopardy_questions 
                              (jeopardy_topic_id, value, question_text, answer_text, linked_movie_id) 
-                             VALUES (:topic_id, :value, :question, :answer, :movie_id)',
-                            [
-                                ':topic_id' => $topicId,
-                                ':value'    => $value,
-                                ':question' => $movie['question_text'],
-                                ':answer'   => $movie['answer_text'],
-                                ':movie_id' => $movie['movie_id'],
-                            ]
+                             VALUES (?, ?, ?, ?, ?)',
+                            [$topicId, $value, $q['question_text'], $q['answer_text'], $q['movie_id']]
                         );
                     }
                 }

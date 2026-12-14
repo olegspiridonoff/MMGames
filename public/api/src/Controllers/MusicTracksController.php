@@ -420,14 +420,19 @@ class MusicTracksController
             return;
         }
 
-        // Удаляем старые нарезки
-        $db->execute('DELETE FROM music_track_midi_cuts WHERE music_track_id = :id', [':id' => $id]);
-
-        // Удаляем старые файлы нарезок
+        // Сначала получаем старые файлы нарезок
         $oldCuts = $db->fetchAll(
             'SELECT file_path FROM music_track_midi_cuts WHERE music_track_id = :id',
             [':id' => $id]
         );
+
+        // Удаляем старые файлы нарезок с диска
+        foreach ($oldCuts as $oldCut) {
+            $uploader->delete($oldCut['file_path']);
+        }
+
+        // Теперь удаляем записи из БД
+        $db->execute('DELETE FROM music_track_midi_cuts WHERE music_track_id = :id', [':id' => $id]);
 
         // Запускаем нарезку
         $runner = new WorkerRunner();

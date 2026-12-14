@@ -42,11 +42,16 @@ class MediaController
     public function delete(Request $request, string $type, string $filename): void
     {
         // Валидация типа (защита от directory traversal)
-        $allowedTypes = ['music', 'video', 'midi/full', 'midi/cuts', 'subtitles', 'screenshots', 'recordings', 'default', 'exports'];
+        // Используем midi-full и midi-cuts вместо midi/full и midi/cuts,
+        // чтобы роут /api/v1/media/{type}/{filename} корректно разбирал сегменты URL
+        $allowedTypes = ['music', 'video', 'midi-full', 'midi-cuts', 'subtitles', 'screenshots', 'recordings', 'default', 'exports'];
         if (!in_array($type, $allowedTypes, true)) {
             Response::error('Invalid media type', 400);
             return;
         }
+
+        // Преобразуем midi-full -> midi/full, midi-cuts -> midi/cuts для физического пути
+        $physicalType = str_replace(['midi-full', 'midi-cuts'], ['midi/full', 'midi/cuts'], $type);
 
         // Защита от directory traversal в filename
         if (str_contains($filename, '/') || str_contains($filename, '\\') || str_contains($filename, '..')) {
@@ -54,7 +59,7 @@ class MediaController
             return;
         }
 
-        $relativeUrl = "/uploads/{$type}/{$filename}";
+        $relativeUrl = "/uploads/{$physicalType}/{$filename}";
 
         $uploader = new FileUploader();
         $deleted = $uploader->delete($relativeUrl);

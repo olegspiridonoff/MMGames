@@ -398,10 +398,9 @@ class VoiceShowController
                     $runner = new WorkerRunner();
                     $scoreResult = $runner->scoreVocal($midiPath, $vocalPath);
 
-                    if ($scoreResult['success'] ?? false) {
-                        $aiScore = $scoreResult['score'] ?? null;
-                        $aiDetails = $scoreResult['details'] ?? null;
-                    }
+                    // scoreVocal() уже возвращает распакованный массив с 'score' и 'details'
+                    $aiScore = $scoreResult['score'] ?? null;
+                    $aiDetails = $scoreResult['details'] ?? null;
                 }
             }
         } catch (\RuntimeException $e) {

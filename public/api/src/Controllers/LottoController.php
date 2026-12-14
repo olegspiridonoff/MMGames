@@ -366,8 +366,8 @@ class LottoController
         $excludeParams = !empty($existing) ? $existing : [0];
 
         $more = $db->fetchAll(
-            "SELECT id FROM {$table} WHERE id NOT IN ({$placeholders}) ORDER BY RAND() LIMIT :limit",
-            array_merge($excludeParams, [':limit' => $needed])
+            "SELECT id FROM {$table} WHERE id NOT IN ({$placeholders}) ORDER BY RAND() LIMIT ?",
+            array_merge($excludeParams, [$needed])
         );
 
         foreach ($more as $row) {

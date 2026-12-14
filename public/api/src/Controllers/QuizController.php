@@ -559,8 +559,8 @@ class QuizController
                      JOIN music_track_themes mtt ON q.music_track_id = mtt.music_track_id 
                      WHERE mtt.theme_id IN ({$placeholders}) 
                      ORDER BY RAND() 
-                     LIMIT :limit",
-                    array_merge(array_map('intval', $themeIds), [':limit' => $questionsPerRound])
+                     LIMIT ?",
+                    array_merge(array_map('intval', $themeIds), [$questionsPerRound])
                 );
 
                 $sortOrder = 0;
@@ -584,8 +584,8 @@ class QuizController
                      JOIN movie_themes mt ON q.movie_id = mt.movie_id 
                      WHERE mt.theme_id IN ({$placeholders}) 
                      ORDER BY RAND() 
-                     LIMIT :limit",
-                    array_merge(array_map('intval', $themeIds), [':limit' => $questionsPerRound])
+                     LIMIT ?",
+                    array_merge(array_map('intval', $themeIds), [$questionsPerRound])
                 );
 
                 $sortOrder = 0;

@@ -207,29 +207,51 @@ class GameController
             return;
         }
 
-        // Отмечаем вопрос как отвеченный
-        $db->execute(
-            'UPDATE jeopardy_questions SET is_answered = 1 WHERE id = :id',
-            [':id' => $questionId]
-        );
+        // Декодируем текущее состояние
+        $state = json_decode($session['state'] ?? '{}', true);
+        if (!is_array($state)) {
+            $state = [];
+        }
+
+        // Инициализируем массив отвеченных вопросов
+        if (!isset($state['answered_question_ids']) || !is_array($state['answered_question_ids'])) {
+            $state['answered_question_ids'] = [];
+        }
+
+        // Добавляем ID вопроса в список отвеченных (не трогаем шаблонную таблицу!)
+        if (!in_array($questionId, $state['answered_question_ids'], true)) {
+            $state['answered_question_ids'][] = $questionId;
+        }
 
         // Обновляем счёт команды
-        if ($correct && $teamId !== null) {
-            $teams = json_decode($session['teams'] ?? '[]', true);
-            $points = $bid ?? $question['value'];
+        $teams = json_decode($session['teams'] ?? '[]', true);
+        if (!is_array($teams)) {
+            $teams = [];
+        }
+        $points = $bid ?? $question['value'];
 
+        if ($teamId !== null) {
             foreach ($teams as &$team) {
                 if (($team['id'] ?? null) == $teamId) {
-                    $team['score'] = ($team['score'] ?? 0) + (int) $points;
+                    if ($correct) {
+                        $team['score'] = ($team['score'] ?? 0) + (int) $points;
+                    } else {
+                        $team['score'] = ($team['score'] ?? 0) - (int) $points;
+                    }
                     break;
                 }
             }
-
-            $db->execute(
-                'UPDATE game_sessions SET teams = :teams WHERE session_key = :key',
-                [':teams' => json_encode($teams, JSON_UNESCAPED_UNICODE), ':key' => $session_key]
-            );
         }
+
+        // Сохраняем обновлённые state и teams
+        $db->execute(
+            'UPDATE game_sessions SET state = :state, teams = :teams WHERE session_key = :key',
+            [
+                ':state' => json_encode($state, JSON_UNESCAPED_UNICODE),
+                ':teams' => json_encode($teams, JSON_UNESCAPED_UNICODE),
+                ':key'   => $session_key,
+            ]
+        );
 
         $updated = $db->fetch('SELECT * FROM game_sessions WHERE session_key = :key', [':key' => $session_key]);
         $updated['state'] = json_decode($updated['state'], true);
