@@ -1,7 +1,7 @@
 <?php
 /**
  * Database — Singleton PDO wrapper.
- * Обеспечивает единое подключение к БД с prepared statements.
+ * PHP 8.5+ совместимость: Pdo\Mysql::* вместо PDO::MYSQL_ATTR_*.
  */
 
 declare(strict_types=1);
@@ -16,21 +16,35 @@ class Database
 {
     private static ?Database $instance = null;
     private PDO $pdo;
-    
-    /**
-     * Приватный конструктор (Singleton).
-     */
+
     private function __construct()
     {
         $config = require API_BASE_PATH . '/config/database.php';
-        
+
         try {
+            // Базовые опции PDO
+            $options = $config['options'];
+
+            // PHP 8.5+: используем Pdo\Mysql::ATTR_INIT_COMMAND
+            // В PHP < 8.5 это PDO::MYSQL_ATTR_INIT_COMMAND
+            if (class_exists('Pdo\\Mysql') && defined('Pdo\\Mysql::ATTR_INIT_COMMAND')) {
+                $options[\Pdo\Mysql::ATTR_INIT_COMMAND] = $config['mysql_attributes']['init_command'];
+            } elseif (defined('PDO::MYSQL_ATTR_INIT_COMMAND')) {
+                // Fallback для старых версий PHP
+                $options[\PDO::MYSQL_ATTR_INIT_COMMAND] = $config['mysql_attributes']['init_command'];
+            }
+
             $this->pdo = new PDO(
                 $config['dsn'],
                 $config['username'],
                 $config['password'],
-                $config['options']
+                $options
             );
+
+            // Если init_command не сработал через атрибут — выполняем вручную
+            if (!class_exists('Pdo\\Mysql') || !defined('Pdo\\Mysql::ATTR_INIT_COMMAND')) {
+                $this->pdo->exec($config['mysql_attributes']['init_command']);
+            }
         } catch (PDOException $e) {
             throw new \RuntimeException(
                 'Database connection failed: ' . (
@@ -40,23 +54,14 @@ class Database
             );
         }
     }
-    
-    /**
-     * Запрет клонирования.
-     */
+
     private function __clone() {}
-    
-    /**
-     * Запрет десериализации.
-     */
+
     public function __wakeup()
     {
         throw new \RuntimeException('Cannot unserialize singleton');
     }
-    
-    /**
-     * Получить экземпляр Database (Singleton).
-     */
+
     public static function getInstance(): self
     {
         if (self::$instance === null) {
@@ -64,114 +69,69 @@ class Database
         }
         return self::$instance;
     }
-    
-    /**
-     * Получить PDO-соединение.
-     */
+
     public function getPdo(): PDO
     {
         return $this->pdo;
     }
-    
-    /**
-     * Выполнить запрос с параметрами и вернуть PDOStatement.
-     *
-     * @param string $sql    SQL-запрос с плейсхолдерами (?, :name)
-     * @param array  $params Параметры запроса
-     * @return PDOStatement
-     */
+
     public function query(string $sql, array $params = []): PDOStatement
     {
         $stmt = $this->pdo->prepare($sql);
         $stmt->execute($params);
         return $stmt;
     }
-    
-    /**
-     * Получить все строки результата.
-     */
+
     public function fetchAll(string $sql, array $params = []): array
     {
         return $this->query($sql, $params)->fetchAll();
     }
-    
-    /**
-     * Получить одну строку результата.
-     */
+
     public function fetch(string $sql, array $params = []): array|false
     {
         return $this->query($sql, $params)->fetch();
     }
-    
-    /**
-     * Получить одно значение (первый столбец первой строки).
-     */
+
     public function fetchColumn(string $sql, array $params = []): mixed
     {
         return $this->query($sql, $params)->fetchColumn();
     }
-    
-    /**
-     * Выполнить INSERT и вернуть последний ID.
-     */
+
     public function insert(string $sql, array $params = []): int
     {
         $this->query($sql, $params);
         return (int) $this->pdo->lastInsertId();
     }
-    
-    /**
-     * Выполнить UPDATE/DELETE и вернуть количество затронутых строк.
-     */
+
     public function execute(string $sql, array $params = []): int
     {
         return $this->query($sql, $params)->rowCount();
     }
-    
-    /**
-     * Начать транзакцию.
-     */
+
     public function beginTransaction(): bool
     {
         return $this->pdo->beginTransaction();
     }
-    
-    /**
-     * Зафиксировать транзакцию.
-     */
+
     public function commit(): bool
     {
         return $this->pdo->commit();
     }
-    
-    /**
-     * Откатить транзакцию.
-     */
+
     public function rollBack(): bool
     {
         return $this->pdo->rollBack();
     }
-    
-    /**
-     * Проверить, активна ли транзакция.
-     */
+
     public function inTransaction(): bool
     {
         return $this->pdo->inTransaction();
     }
-    
-    /**
-     * Выполнить callback в транзакции.
-     * При исключении — автоматический rollback.
-     *
-     * @template T
-     * @param callable(): T $callback
-     * @return T
-     */
+
     public function transaction(callable $callback): mixed
     {
         $this->beginTransaction();
-        
+
         try {
             $result = $callback($this);
             $this->commit();
