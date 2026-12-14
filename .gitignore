@@ -1,0 +1,35 @@
+# Зависимости
+node_modules/
+vendor/
+
+# Переменные окружения
+.env
+
+# Логи
+*.log
+logs/
+
+# Кэш
+.cache/
+__pycache__/
+*.pyc
+*.pyo
+
+# Сборка (если не в public/)
+dist/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+Thumbs.db
+.DS_Store
+
+# Временные файлы
+*.tmp
+*.bak
+.next/
+build/
