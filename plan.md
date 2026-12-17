@@ -1,8 +1,17 @@
 # 🎵🎬 Музыкальные и Киноигры — Мастер-план проекта
 
-> **Версия документа:** 1.1 (с техническими корректировками для IIS)  
+> **Версия документа:** 1.2 (с правками PHP 8.5 + IIS)  
 > **Дата:** 2026  
 > **Роль документа:** Опорная спецификация для всех этапов разработки  
+
+### Правки окружения (зафиксированы после деплоя Этапа 2)
+
+| # | Правка | Описание |
+|---|--------|----------|
+| 1 | **PHP 8.5 PDO** | Константы `PDO::MYSQL_ATTR_*` устарели → используем `Pdo\Mysql::*` |
+| 2 | **Очищенный web.config** | Убраны `<caching>` и `<requestFiltering>` (заблокированы в IIS `applicationHost.config`). В `<staticContent>` — только нестандартные MIME (`.mid`, `.midi`, `.lrc`, `.srt`) |
+| 3 | **Парсинг .env** | Значения со спецсимволами оборачиваются в двойные кавычки. `DB_HOST=127.0.0.1` |
+| 4 | **Uploads на отдельном диске** | `UPLOAD_PATH` из `.env` — единственный источник физического пути. В БД — только относительные URL `/uploads/...` |
 
 ---
 
@@ -268,6 +277,8 @@ music-kino-games/                     ← КОРЕНЬ ПРОЕКТА (НЕ Docu
 
 ### 2.1. web.config (IIS) — `public/web.config`
 
+> **⚠️ Правка v1.2:** Убраны `<caching>` и `<requestFiltering>` (заблокированы в `applicationHost.config` IIS, вызывают 500.19). Лимит загрузки настраивается напрямую в IIS Manager. В `<staticContent>` оставлены только нестандартные MIME-типы (`.mid`, `.midi`, `.lrc`, `.srt`).
+
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
 <configuration>
@@ -468,6 +479,26 @@ AUTH_TOKEN_TTL=86400
 CREATE DATABASE IF NOT EXISTS music_kino_games
   CHARACTER SET utf8mb4
   COLLATE utf8mb4_unicode_ci;
+```
+
+### 2.7. Совместимость с PHP 8.5 (PDO MySQL)
+
+> **⚠️ Правка v1.2:** В PHP 8.5 глобальные константы `PDO::MYSQL_ATTR_*` объявлены устаревшими (`Deprecated`). Везде использовать только новые константы пространства имён `Pdo\Mysql::*`:
+
+| Устаревшая константа | Замена (PHP 8.5+) |
+|----------------------|-------------------|
+| `PDO::MYSQL_ATTR_INIT_COMMAND` | `Pdo\Mysql::ATTR_INIT_COMMAND` |
+| `PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT` | `Pdo\Mysql::ATTR_SSL_VERIFY_SERVER_CERT` |
+
+**Не использовать:** `PDO::MYSQL_ATTR_LOCAL_INFILE`, `ATTR_ALLOW_PUBLIC_KEY_RETRIEVAL` (не существует в `mysqlnd`).
+
+В `Database.php` реализована совместимость с обеими версиями PHP:
+```php
+if (class_exists('Pdo\\Mysql') && defined('Pdo\\Mysql::ATTR_INIT_COMMAND')) {
+    $options[\Pdo\Mysql::ATTR_INIT_COMMAND] = $initCommand;
+} elseif (defined('PDO::MYSQL_ATTR_INIT_COMMAND')) {
+    $options[\PDO::MYSQL_ATTR_INIT_COMMAND] = $initCommand;
+}
 ```
 
 ---
@@ -1496,35 +1527,48 @@ async function recordAsWav(): Promise<Blob> {
 
 ## 7. Дорожная карта (Этапы разработки)
 
-### Этап 2: SQL-дамп и конфигурации IIS ✅ (текущий)
+### Этап 2: SQL-дамп и конфигурации IIS ✅ ЗАВЕРШЁН
 
-| # | Задача | Файлы |
-|---|--------|-------|
-| 2.1 | `web.config` для IIS | `public/web.config` |
-| 2.2 | `.env.example` | `.env.example` |
-| 2.3 | `schema.sql` | `database/schema.sql` |
-| 2.4 | `seed.sql` | `database/seed.sql` |
-| 2.5 | PHP ядро: Front Controller | `public/api/index.php` |
-| 2.6 | PHP ядро: Bootstrap | `public/api/bootstrap.php` |
-| 2.7 | PHP ядро: Config | `public/api/config/database.php`, `app.php` |
-| 2.8 | PHP ядро: Core classes | `public/api/src/Core/Database.php`, `Router.php`, `Request.php`, `Response.php` |
+| # | Задача | Файлы | Статус |
+|---|--------|-------|--------|
+| 2.1 | `web.config` для IIS | `public/web.config` | ✅ |
+| 2.2 | `.env.example` | `.env.example` | ✅ |
+| 2.3 | `schema.sql` | `database/schema.sql` | ✅ |
+| 2.4 | `seed.sql` | `database/seed.sql` | ✅ |
+| 2.5 | PHP ядро: Front Controller | `public/api/index.php` | ✅ |
+| 2.6 | PHP ядро: Bootstrap | `public/api/bootstrap.php` | ✅ |
+| 2.7 | PHP ядро: Config | `public/api/config/database.php`, `app.php` | ✅ |
+| 2.8 | PHP ядро: Core classes | `public/api/src/Core/Database.php`, `Router.php`, `Request.php`, `Response.php` | ✅ |
 
-### Этап 3: PHP API и загрузка файлов
+**Развёрнуто на:** IIS + PHP 8.5 + MySQL 8.0  
+**Эндпоинт `/api/v1/health` отвечает 200 OK** ✅
+
+### Этап 3: PHP API и загрузка файлов (в процессе)
+
+#### Часть 1: Базовые сервисы и справочники ✅ ЗАВЕРШЕНА
+
+| # | Задача | Файлы | Статус |
+|---|--------|-------|--------|
+| 3.1 | FileUploader (cross-disk, IIS) | `public/api/src/Core/FileUploader.php` | ✅ |
+| 3.2 | WorkerRunner (вызов Python) | `public/api/src/Core/WorkerRunner.php` | ✅ |
+| 3.3 | AuthMiddleware + AuthController | `public/api/src/Core/Middleware/AuthMiddleware.php`, `Controllers/AuthController.php` | ✅ |
+| 3.4 | ThemesController (CRUD) | `public/api/src/Controllers/ThemesController.php` | ✅ |
+| 3.5 | MusicTracksController (CRUD + загрузка) | `public/api/src/Controllers/MusicTracksController.php` | ✅ |
+| 3.6 | MoviesController (CRUD + загрузка) | `public/api/src/Controllers/MoviesController.php` | ✅ |
+| 3.7 | Обновлённые маршруты | `public/api/config/routes.php` | ✅ |
+| 3.8 | PHP 8.5 совместимость | `public/api/config/database.php`, `Core/Database.php` | ✅ |
+
+#### Часть 2: Вопросы квиза и игровые сессии (следующая)
 
 | # | Задача |
 |---|--------|
-| 3.1 | FileUploader (cross-disk, IIS ACL) |
-| 3.2 | WorkerRunner (вызов Python) |
-| 3.3 | AuthMiddleware + AuthController |
-| 3.4 | Models: Theme, MusicTrack, Movie |
-| 3.5 | Controllers + Routes: Themes, Music, Movies |
-| 3.6 | Controllers: QuizQuestions, QuizSessions |
-| 3.7 | Controllers: LottoSessions, LottoCards |
-| 3.8 | Controllers: MelodySessions |
-| 3.9 | Controllers: JeopardyPacks, Topics, Questions |
-| 3.10 | Controllers: VoiceSessions, Performances |
-| 3.11 | Controllers: GameSessions |
-| 3.12 | Controllers: Media, Export, Settings |
+| 3.9 | Controllers: QuizQuestions, QuizSessions |
+| 3.10 | Controllers: LottoSessions, LottoCards |
+| 3.11 | Controllers: MelodySessions |
+| 3.12 | Controllers: JeopardyPacks, Topics, Questions |
+| 3.13 | Controllers: VoiceSessions, Performances |
+| 3.14 | Controllers: GameSessions |
+| 3.15 | Controllers: Media, Export |
 
 ### Этап 4: Python-воркеры
 
