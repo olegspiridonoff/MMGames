@@ -1,0 +1,72 @@
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 8mm;
+  }
+
+  body * {
+    visibility: hidden;
+  }
+
+  .print-quiz-blanks,
+  .print-quiz-blanks * {
+    visibility: visible !important;
+  }
+
+  .print-quiz-blanks {
+    position: fixed;
+    left: 0;
+    top: 0;
+    width: 100%;
+    display: grid !important;
+    grid-template-columns: 1fr 1fr;
+    gap: 6mm;
+    background: #fff;
+    color: #000;
+  }
+
+  .quiz-blank-card {
+    border: 1px dashed #666;
+    border-radius: 4mm;
+    padding: 5mm;
+    height: 132mm;
+    box-sizing: border-box;
+    page-break-inside: avoid;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+
+  .quiz-blank-card .team-name {
+    font-weight: bold;
+    font-size: 11pt;
+    border-bottom: 1px solid #000;
+    padding-bottom: 2mm;
+    margin-bottom: 2mm;
+  }
+
+  .quiz-blank-card .round-title {
+    font-weight: bold;
+    font-size: 9.5pt;
+    margin-top: 2mm;
+    margin-bottom: 1mm;
+  }
+
+  .quiz-blank-card .answer-line {
+    display: flex;
+    align-items: flex-end;
+    font-size: 9pt;
+    margin-bottom: 1.5mm;
+  }
+
+  .quiz-blank-card .answer-line .number {
+    width: 6mm;
+    font-weight: bold;
+  }
+
+  .quiz-blank-card .answer-line .line {
+    flex: 1;
+    border-bottom: 1px solid #888;
+    height: 4mm;
+  }
+}

@@ -162,6 +162,8 @@ class WorkerRunner
 
     /**
      * Выполнить Python-скрипт с аргументами.
+     * В PHP 8+ на Windows передача массива в proc_open вызывает CreateProcess напрямую,
+     * минуя cmd.exe, что решает проблемы с экранированием кириллицы и пробелов.
      *
      * @param string $script Путь к скрипту
      * @param array  $args   Аргументы командной строки
@@ -170,8 +172,8 @@ class WorkerRunner
      */
     private function execute(string $script, array $args): array
     {
-        // Формируем команду
-        $command = $this->buildCommand($script, $args);
+        // Формируем массив команды для proc_open (PHP 8+ на Windows → CreateProcess)
+        $commandArray = array_merge([$this->pythonPath, $script], $args);
 
         // Дескрипторы для proc_open
         $descriptors = [
@@ -180,8 +182,14 @@ class WorkerRunner
             2 => ['pipe', 'w'], // stderr
         ];
 
-        // Запускаем процесс
-        $process = proc_open($command, $descriptors, $pipes, $this->workersPath);
+        // Окружение: наследуем текущее + добавляем PYTHONIOENCODING для UTF-8 вывода
+        $env = $_ENV + $_SERVER + [
+            'PYTHONIOENCODING' => 'utf-8',
+            'PYTHONUTF8'       => '1',
+        ];
+
+        // Запускаем процесс (массив → прямой CreateProcess на Windows)
+        $process = proc_open($commandArray, $descriptors, $pipes, $this->workersPath, $env);
 
         if (!is_resource($process)) {
             throw new \RuntimeException('Failed to start Python process');
@@ -216,62 +224,55 @@ class WorkerRunner
     }
 
     /**
-     * Построить команду для выполнения.
-     */
-    private function buildCommand(string $script, array $args): string
-    {
-        // Экранируем путь к Python и скрипту (на Windows могут быть пробелы)
-        $python = $this->escapeArgument($this->pythonPath);
-        $scriptPath = $this->escapeArgument($script);
-
-        // Экранируем аргументы
-        $escapedArgs = array_map([$this, 'escapeArgument'], $args);
-
-        return $python . ' ' . $scriptPath . ' ' . implode(' ', $escapedArgs);
-    }
-
-    /**
-     * Экранировать аргумент для командной строки.
-     */
-    private function escapeArgument(string $arg): string
-    {
-        // На Windows используем escapeshellarg
-        if (DIRECTORY_SEPARATOR === '\\') {
-            // Windows: оборачиваем в двойные кавычки, экранируем внутренние кавычки
-            return '"' . str_replace('"', '""', $arg) . '"';
-        }
-
-        // Linux/Unix
-        return escapeshellarg($arg);
-    }
-
-    /**
      * Проверить доступность Python и зависимостей.
      *
      * @return array{available: bool, version: string|null, error: string|null}
      */
     public function checkPython(): array
     {
-        $command = $this->escapeArgument($this->pythonPath) . ' --version';
+        $descriptors = [
+            0 => ['pipe', 'r'],
+            1 => ['pipe', 'w'],
+            2 => ['pipe', 'w'],
+        ];
 
-        $output = [];
-        $returnCode = 0;
+        $env = $_ENV + $_SERVER + ['PYTHONIOENCODING' => 'utf-8'];
 
-        exec($command, $output, $returnCode);
+        $process = proc_open(
+            [$this->pythonPath, '--version'],
+            $descriptors,
+            $pipes,
+            $this->workersPath,
+            $env
+        );
 
-        if ($returnCode !== 0) {
+        if (!is_resource($process)) {
             return [
                 'available' => false,
                 'version'   => null,
-                'error'     => 'Python not found or not executable',
+                'error'     => 'Failed to start Python process',
             ];
         }
 
-        $versionLine = $output[0] ?? '';
+        fclose($pipes[0]);
+        $stdout = trim(stream_get_contents($pipes[1]));
+        $stderr = trim(stream_get_contents($pipes[2]));
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+
+        $exitCode = proc_close($process);
+
+        if ($exitCode !== 0) {
+            return [
+                'available' => false,
+                'version'   => null,
+                'error'     => 'Python not found or not executable. Stderr: ' . $stderr,
+            ];
+        }
 
         return [
             'available' => true,
-            'version'   => $versionLine,
+            'version'   => $stdout ?: $stderr,
             'error'     => null,
         ];
     }

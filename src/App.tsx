@@ -1,5 +1,86 @@
+/**
+ * App — корневой компонент с роутингом.
+ */
+
+import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import AdminLayout from './admin/components/Layout/AdminLayout';
+import LoginPage from './admin/pages/LoginPage';
+import Dashboard from './admin/pages/Dashboard';
+import ThemesPage from './admin/pages/ThemesPage';
+import MusicTracksPage from './admin/pages/MusicTracksPage';
+import MusicTrackEditPage from './admin/pages/MusicTrackEditPage';
+import MoviesPage from './admin/pages/MoviesPage';
+import MovieEditPage from './admin/pages/MovieEditPage';
+import QuizBuilderPage from './admin/pages/QuizBuilderPage';
+import QuizGameScreen from './game/pages/QuizGameScreen';
+
 export default function App() {
   return (
-    <div/>
+    <BrowserRouter>
+      <Routes>
+        {/* Корневой редирект */}
+        <Route path="/" element={<Navigate to="/admin" replace />} />
+
+        {/* Страница входа */}
+        <Route path="/admin/login" element={<LoginPage />} />
+
+        {/* Админ-панель */}
+        <Route path="/admin" element={<AdminLayout />}>
+          <Route index element={<Dashboard />} />
+          <Route path="themes" element={<ThemesPage />} />
+          <Route path="music" element={<MusicTracksPage />} />
+          <Route path="music/:id" element={<MusicTrackEditPage />} />
+          <Route path="movies" element={<MoviesPage />} />
+          <Route path="movies/:id" element={<MovieEditPage />} />
+          <Route path="quiz" element={<QuizBuilderPage />} />
+          <Route path="lotto" element={<PlaceholderPage title="Лото" />} />
+          <Route path="melody" element={<PlaceholderPage title="Мелодия" />} />
+          <Route path="jeopardy" element={<PlaceholderPage title="Своя игра" />} />
+          <Route path="voice" element={<PlaceholderPage title="Шоу Голос" />} />
+          <Route path="settings" element={<PlaceholderPage title="Настройки" />} />
+        </Route>
+
+        {/* Игровые экраны */}
+        <Route path="/game/quiz/:sessionKey" element={<QuizGameScreen />} />
+        <Route path="/game/*" element={<PlaceholderPage title="Игровой экран" isGame />} />
+
+        {/* Панель жюри */}
+        <Route path="/jury/*" element={<PlaceholderPage title="Панель жюри" />} />
+
+        {/* 404 */}
+        <Route path="*" element={<NotFoundPage />} />
+      </Routes>
+    </BrowserRouter>
+  );
+}
+
+function PlaceholderPage({ title, isGame = false }: { title: string; isGame?: boolean }) {
+  return (
+    <div className={isGame ? 'game-screen flex items-center justify-center' : 'flex items-center justify-center h-96'}>
+      <div className={isGame ? 'text-center' : 'card p-12 text-center'}>
+        <div className="text-6xl mb-4">🚧</div>
+        <h2 className={isGame ? 'text-3xl font-bold text-white' : 'text-2xl font-bold text-gray-900'}>
+          {title}
+        </h2>
+        <p className={isGame ? 'text-gray-300 mt-2' : 'text-gray-600 mt-2'}>
+          В разработке
+        </p>
+      </div>
+    </div>
+  );
+}
+
+function NotFoundPage() {
+  return (
+    <div className="min-h-screen flex items-center justify-center bg-gray-100">
+      <div className="text-center">
+        <div className="text-8xl mb-4">404</div>
+        <h1 className="text-2xl font-bold text-gray-900 mb-2">Страница не найдена</h1>
+        <p className="text-gray-600 mb-6">Запрошенная страница не существует</p>
+        <a href="/admin" className="btn-primary">
+          Вернуться в админку
+        </a>
+      </div>
+    </div>
   );
 }

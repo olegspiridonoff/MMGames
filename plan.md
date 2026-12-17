@@ -1558,21 +1558,67 @@ async function recordAsWav(): Promise<Blob> {
 | 3.7 | Обновлённые маршруты | `public/api/config/routes.php` | ✅ |
 | 3.8 | PHP 8.5 совместимость | `public/api/config/database.php`, `Core/Database.php` | ✅ |
 
-#### Часть 2: Вопросы квиза и игровые сессии (следующая)
+#### Часть 2: Игровые режимы и экспорт ✅ ЗАВЕРШЕНА
 
-| # | Задача |
-|---|--------|
-| 3.9 | Controllers: QuizQuestions, QuizSessions |
-| 3.10 | Controllers: LottoSessions, LottoCards |
-| 3.11 | Controllers: MelodySessions |
-| 3.12 | Controllers: JeopardyPacks, Topics, Questions |
-| 3.13 | Controllers: VoiceSessions, Performances |
-| 3.14 | Controllers: GameSessions |
-| 3.15 | Controllers: Media, Export |
+| # | Задача | Файлы | Статус |
+|---|--------|-------|--------|
+| 3.9 | QuizController (вопросы, сессии, автогенерация, печать) | `Controllers/QuizController.php` | ✅ |
+| 3.10 | LottoController (сессии, билеты 6×5, печать) | `Controllers/LottoController.php` | ✅ |
+| 3.11 | MelodyController (3 тура + суперигра) | `Controllers/MelodyController.php` | ✅ |
+| 3.12 | JeopardyController (пакеты, темы, вопросы, спецметки) | `Controllers/JeopardyController.php` | ✅ |
+| 3.13 | VoiceShowController (сессии, выступления, ИИ-оценка, жюри) | `Controllers/VoiceShowController.php` | ✅ |
+| 3.14 | GameController (состояние, команды, шаги) | `Controllers/GameController.php` | ✅ |
+| 3.15 | MediaController, ExportController, SettingsController | `Controllers/Media*.php`, `Export*.php`, `Settings*.php` | ✅ |
+| 3.16 | Обновлённые маршруты (все эндпоинты) | `config/routes.php` | ✅ |
 
-### Этап 4: Python-воркеры
+**⚠️ Правки PHP 8.5 + Windows/IIS (применены):**
+- `FileUploader::moveFile()` — только `copy()` + `unlink()` (без `rename()`)
+- `FileUploader::detectMimeType()` — удалён `finfo_close()` (deprecated)
+- `WorkerRunner::execute()` — массив в `proc_open()` + `PYTHONIOENCODING=utf-8`
 
-### Этап 5: Админ-панель и печатные формы
+### Этап 4: Python-воркеры ✅ ЗАВЕРШЁН
+
+| # | Задача | Файлы | Статус |
+|---|--------|-------|--------|
+| 4.1 | `requirements.txt` | `workers/requirements.txt` | ✅ |
+| 4.2 | `cut_midi.py` — нарезка MIDI | `workers/cut_midi.py` | ✅ |
+| 4.3 | `score_vocal.py` — оценка вокала (октавная инвариантность) | `workers/score_vocal.py` | ✅ |
+| 4.4 | `README.md` — инструкция по установке и тестированию | `workers/README.md` | ✅ |
+
+**⚠️ 8 точечных исправлений PHP (применены перед Этапом 4):**
+1. `QuizController::autoGenerate` — `:limit` → `?` (исправление HY093)
+2. `MusicTracksController::recutMidi` — SELECT → delete файлов → DELETE FROM
+3. `GameController::jeopardyAnswer` — вычитание при неверном ответе + `answered_question_ids` в state
+4. `VoiceShowController::uploadAudio` — прямой доступ к `$scoreResult['score']`
+5. `ThemesController::generateSlug` — транслитерация кириллицы
+6. `LottoController::fillToNinety` — `:limit` → `?` (исправление HY093)
+7. `JeopardyController::autoGenerate` — один запрос на тему вместо цикла
+8. `MediaController::delete` — `midi-full` → `midi/full`, `midi-cuts` → `midi/cuts`
+
+### Этап 5: Админ-панель и печатные формы (в процессе)
+
+#### Часть 1: Каркас, Авторизация, Справочники ✅ ЗАВЕРШЕНА
+
+| # | Задача | Файлы | Статус |
+|---|--------|-------|--------|
+| 5.1 | Конфигурация проекта | `package.json`, `vite.config.ts`, `tailwind.config.js`, `tsconfig.json`, `postcss.config.js`, `index.html` | ✅ |
+| 5.2 | API клиент с авторизацией | `src/shared/utils/api.ts` | ✅ |
+| 5.3 | WAV-энкодер для записи вокала | `src/shared/utils/wavEncoder.ts` | ✅ |
+| 5.4 | TypeScript-типы для всех сущностей | `src/shared/types/*.ts` (9 файлов) | ✅ |
+| 5.5 | Точка входа и роутинг | `src/App.tsx`, `src/main.tsx` | ✅ |
+| 5.6 | Стили (Tailwind + Print) | `src/styles/globals.css`, `src/styles/print.css` | ✅ |
+| 5.7 | Авторизация (хук + страница) | `src/admin/hooks/useAuth.ts`, `src/admin/pages/LoginPage.tsx` | ✅ |
+| 5.8 | Layout (Sidebar, Header, AdminLayout) | `src/admin/components/Layout/*.tsx` | ✅ |
+| 5.9 | Dashboard | `src/admin/pages/Dashboard.tsx` | ✅ |
+| 5.10 | ThemesPage (полноценный CRUD) | `src/admin/pages/ThemesPage.tsx` | ✅ |
+
+**⚠️ 4 правки Python-воркеров (применены перед Этапом 5):**
+1. `cut_midi.py`: `mido.Message` → `mido.MetaMessage` для `set_tempo`
+2. `cut_midi.py`: извлечение реальной длительности нот (пары `note_on`/`note_off`), убрано ограничение 100 тиков
+3. `score_vocal.py`: компенсация задержки микрофона (±3 сек)
+4. `score_vocal.py`: точный расчёт `time_diff` (0.0 при попадании в ноту, расстояние до границ в паузе)
+
+#### Часть 2: Страницы треков, фильмов, сборка квиза/лото (следующая)
 
 ### Этап 6: Игровые экраны
 

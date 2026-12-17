@@ -1,0 +1,697 @@
+import React, { useEffect, useState } from 'react';
+import { useParams, Link } from 'react-router-dom';
+import { api } from '../../shared/utils/api';
+
+interface Theme {
+  id: number;
+  name: string;
+}
+
+interface QuizOption {
+  label: string;
+  text: string;
+  is_correct: boolean;
+}
+
+interface QuizQuestion {
+  id: number;
+  question_text: string;
+  answer_text: string;
+  answer_type?: 'text' | 'single_choice' | 'multiple_choice';
+  answer_options?: QuizOption[] | null;
+  timecode_start?: number | null;
+  timecode_end?: number | null;
+  host_comment?: string | null;
+  media_type?: 'none' | 'image' | 'video';
+  media_path?: string | null;
+  auto_play_track?: number | boolean;
+}
+export default function MusicTrackEditPage() {
+  const { id } = useParams<{ id: string }>();
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+
+  const [artist, setArtist] = useState('');
+  const [title, setTitle] = useState('');
+  const [album, setAlbum] = useState('');
+  const [releaseYear, setReleaseYear] = useState('');
+  const [fullTrackPath, setFullTrackPath] = useState<string | null>(null);
+
+  const [allThemes, setAllThemes] = useState<Theme[]>([]);
+  const [selectedThemeIds, setSelectedThemeIds] = useState<number[]>([]);
+  const [questions, setQuestions] = useState<QuizQuestion[]>([]);
+
+  // Форма нового вопроса квиза
+  const [qText, setQText] = useState('');
+  const [qAnswer, setQAnswer] = useState('');
+  const [qStart, setQStart] = useState('');
+  const [qEnd, setQEnd] = useState('');
+  const [qComment, setQComment] = useState('');
+  const [qAutoPlay, setQAutoPlay] = useState(true);
+  const [qMediaFile, setQMediaFile] = useState<File | null>(null);
+    const [qType, setQType] = useState<'text' | 'single_choice' | 'multiple_choice'>('text');
+  const [qOptions, setQOptions] = useState<QuizOption[]>([
+    { label: 'A', text: '', is_correct: true },
+    { label: 'B', text: '', is_correct: false },
+    { label: 'C', text: '', is_correct: false },
+    { label: 'D', text: '', is_correct: false },
+  ]);
+
+  const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
+
+  const handleOptionChange = (idx: number, text: string) => {
+    setQOptions((prev) => prev.map((opt, i) => (i === idx ? { ...opt, text } : opt)));
+  };
+
+  const handleOptionCorrectToggle = (idx: number) => {
+    setQOptions((prev) =>
+      prev.map((opt, i) => {
+        if (qType === 'single_choice') {
+          return { ...opt, is_correct: i === idx };
+        }
+        return i === idx ? { ...opt, is_correct: !opt.is_correct } : opt;
+      })
+    );
+  };
+
+  const [addingQ, setAddingQ] = useState(false);
+  const [uploadingMp3, setUploadingMp3] = useState(false);
+  const [uploadingQMediaId, setUploadingQMediaId] = useState<number | null>(null);
+
+  const loadTrack = async () => {
+    setLoading(true);
+    try {
+      const [trackRes, themesRes] = await Promise.all([
+        api.get<any>(`/music-tracks/${id}`),
+        api.get<any>('/themes'),
+      ]);
+      const t = trackRes.data;
+      setArtist(t.artist || '');
+      setTitle(t.title || '');
+      setAlbum(t.album || '');
+      setReleaseYear(t.release_year ? String(t.release_year) : '');
+      setFullTrackPath(t.full_track_path || null);
+      setSelectedThemeIds((t.themes || []).map((th: Theme) => th.id));
+      setQuestions(t.questions || []);
+      setAllThemes(themesRes.data || []);
+    } catch {
+      alert('Не удалось загрузить трек');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadTrack();
+  }, [id]);
+
+  const toggleTheme = (themeId: number) => {
+    setSelectedThemeIds((prev) =>
+      prev.includes(themeId) ? prev.filter((x) => x !== themeId) : [...prev, themeId]
+    );
+  };
+
+  const handleSaveMeta = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      await api.put<any>(`/music-tracks/${id}`, {
+        artist: artist.trim(),
+        title: title.trim(),
+        album: album.trim() || null,
+        release_year: releaseYear ? Number(releaseYear) : null,
+        theme_ids: selectedThemeIds,
+      });
+      alert('Данные трека сохранены');
+    } catch (err: any) {
+      alert(err.message || 'Ошибка сохранения');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleUploadMp3 = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingMp3(true);
+    try {
+      const res = await api.upload<any>(`/music-tracks/${id}/upload/track`, file);
+      setFullTrackPath(res.data.path);
+    } catch (err: any) {
+      alert(err.message || 'Ошибка загрузки MP3');
+    } finally {
+      setUploadingMp3(false);
+    }
+  };
+
+  const handleAddQuestion = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!qText.trim()) return;
+
+    let finalAnswerText = qAnswer.trim();
+    let validOptions: QuizOption[] | null = null;
+
+    if (qType !== 'text') {
+      validOptions = qOptions
+        .filter((o) => o.text.trim() !== '')
+        .map((o, idx) => ({ ...o, label: letters[idx] || String(idx + 1), text: o.text.trim() }));
+
+      if (validOptions.length < 2) {
+        alert('Добавьте минимум 2 заполненных варианта ответа');
+        return;
+      }
+      const correctOpts = validOptions.filter((o) => o.is_correct);
+      if (correctOpts.length === 0) {
+        alert('Отметьте хотя бы один правильный вариант ответа');
+        return;
+      }
+      finalAnswerText = correctOpts.map((o) => `${o.label}) ${o.text}`).join(', ');
+    } else if (!finalAnswerText) {
+      alert('Укажите правильный ответ');
+      return;
+    }
+
+    setAddingQ(true);
+    try {
+      const res = await api.post<any>('/quiz-questions/music', {
+        music_track_id: Number(id),
+        question_text: qText.trim(),
+        answer_text: finalAnswerText,
+        answer_type: qType,
+        answer_options: validOptions,
+        timecode_start: qStart !== '' ? Number(qStart) : null,
+        timecode_end: qEnd !== '' ? Number(qEnd) : null,
+        host_comment: qComment.trim() || null,
+        auto_play_track: qAutoPlay ? 1 : 0,
+      });
+
+      let createdQuestion: QuizQuestion = res.data;
+
+      if (qMediaFile && createdQuestion?.id) {
+        const mediaRes = await api.upload<any>(
+          `/quiz-questions/${createdQuestion.id}/upload-media`,
+          qMediaFile
+        );
+        createdQuestion = {
+          ...createdQuestion,
+          media_type: mediaRes.data.media_type,
+          media_path: mediaRes.data.media_path,
+        };
+      }
+
+      setQuestions((prev) => [...prev, createdQuestion]);
+      setQText('');
+      setQAnswer('');
+      setQType('text');
+      setQOptions([
+        { label: 'A', text: '', is_correct: true },
+        { label: 'B', text: '', is_correct: false },
+        { label: 'C', text: '', is_correct: false },
+        { label: 'D', text: '', is_correct: false },
+      ]);
+      setQStart('');
+      setQEnd('');
+      setQComment('');
+      setQAutoPlay(true);
+      setQMediaFile(null);
+    } catch (err: any) {
+      alert(err.message || 'Ошибка добавления вопроса');
+    } finally {
+      setAddingQ(false);
+    }
+  };
+
+
+  const handleUploadExistingQMedia = async (questionId: number, file: File) => {
+    setUploadingQMediaId(questionId);
+    try {
+      const res = await api.upload<any>(`/quiz-questions/${questionId}/upload-media`, file);
+      setQuestions((prev) =>
+        prev.map((q) =>
+          q.id === questionId
+            ? { ...q, media_type: res.data.media_type, media_path: res.data.media_path }
+            : q
+        )
+      );
+    } catch (err: any) {
+      alert(err.message || 'Ошибка загрузки медиа к вопросу');
+    } finally {
+      setUploadingQMediaId(null);
+    }
+  };
+  // Редактирование существующего вопроса
+  const [editingQId, setEditingQId] = useState<number | null>(null);
+  const [editQData, setEditQData] = useState({
+    question_text: '',
+    answer_text: '',
+    timecode_start: '',
+    timecode_end: '',
+    host_comment: '',
+    auto_play_track: true,
+  });
+  const [savingEditQ, setSavingEditQ] = useState(false);
+
+  const startEditQuestion = (q: QuizQuestion) => {
+    setEditingQId(q.id);
+    setEditQData({
+      question_text: q.question_text || '',
+      answer_text: q.answer_text || '',
+      timecode_start: q.timecode_start !== null && q.timecode_start !== undefined ? String(q.timecode_start) : '',
+      timecode_end: q.timecode_end !== null && q.timecode_end !== undefined ? String(q.timecode_end) : '',
+      host_comment: q.host_comment || '',
+      auto_play_track: Boolean(Number(q.auto_play_track ?? 1)),
+    });
+  };
+
+  const handleSaveEditQuestion = async (qId: number) => {
+    if (!editQData.question_text.trim() || !editQData.answer_text.trim()) return;
+    setSavingEditQ(true);
+    try {
+      const payload = {
+        question_text: editQData.question_text.trim(),
+        answer_text: editQData.answer_text.trim(),
+        timecode_start: editQData.timecode_start !== '' ? Number(editQData.timecode_start) : '',
+        timecode_end: editQData.timecode_end !== '' ? Number(editQData.timecode_end) : '',
+        host_comment: editQData.host_comment.trim() || '',
+        auto_play_track: editQData.auto_play_track ? 1 : 0,
+      };
+      const res = await api.put<any>(`/quiz-questions/${qId}`, payload);
+      setQuestions((prev) =>
+        prev.map((q) => (q.id === qId ? { ...q, ...res.data } : q))
+      );
+      setEditingQId(null);
+    } catch (err: any) {
+      alert(err.message || 'Ошибка сохранения вопроса');
+    } finally {
+      setSavingEditQ(false);
+    }
+  };
+
+  const handleDeleteQuestion = async (qId: number) => {
+    if (!confirm('Удалить этот вопрос?')) return;
+    try {
+      await api.delete(`/quiz-questions/${qId}`);
+      setQuestions((prev) => prev.filter((q) => q.id !== qId));
+    } catch (err: any) {
+      alert(err.message || 'Ошибка удаления вопроса');
+    }
+  };
+
+  if (loading) return <div className="p-8 text-gray-500">Загрузка...</div>;
+  return (
+    <div className="space-y-6 max-w-4xl">
+      <div>
+        <Link to="/admin/music" className="text-sm text-blue-600 hover:underline">
+          ← Назад к списку треков
+        </Link>
+        <h1 className="text-2xl font-bold text-gray-900 mt-1">
+          {artist} — {title}
+        </h1>
+      </div>
+
+      {/* 1. Метаданные и тематики */}
+      <form onSubmit={handleSaveMeta} className="card p-6 space-y-4">
+        <h2 className="text-lg font-semibold">1. Основная информация и тематики</h2>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div>
+            <label className="label">Исполнитель *</label>
+            <input
+              type="text"
+              className="input"
+              value={artist}
+              onChange={(e) => setArtist(e.target.value)}
+              required
+            />
+          </div>
+          <div>
+            <label className="label">Название *</label>
+            <input
+              type="text"
+              className="input"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              required
+            />
+          </div>
+          <div>
+            <label className="label">Альбом</label>
+            <input
+              type="text"
+              className="input"
+              value={album}
+              onChange={(e) => setAlbum(e.target.value)}
+            />
+          </div>
+          <div>
+            <label className="label">Год выпуска</label>
+            <input
+              type="number"
+              className="input"
+              value={releaseYear}
+              onChange={(e) => setReleaseYear(e.target.value)}
+            />
+          </div>
+        </div>
+
+        <div>
+          <label className="label">Тематики</label>
+          <div className="flex flex-wrap gap-2 mt-1">
+            {allThemes.map((th) => {
+              const active = selectedThemeIds.includes(th.id);
+              return (
+                <button
+                  key={th.id}
+                  type="button"
+                  onClick={() => toggleTheme(th.id)}
+                  className={`px-3 py-1.5 rounded-full text-sm font-medium border transition ${
+                    active
+                      ? 'bg-blue-600 text-white border-blue-600'
+                      : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'
+                  }`}
+                >
+                  {th.name}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="pt-2">
+          <button type="submit" disabled={saving} className="btn-primary">
+            {saving ? 'Сохранение...' : 'Сохранить информацию'}
+          </button>
+        </div>
+      </form>
+
+      {/* 2. Аудиофайл */}
+      <div className="card p-6 space-y-4">
+        <h2 className="text-lg font-semibold">2. Аудиофайл трека (.mp3)</h2>
+        {fullTrackPath && (
+          <div className="p-3 bg-gray-50 rounded-lg border space-y-2">
+            <div className="text-xs text-gray-500">Текущий файл: {fullTrackPath}</div>
+            <audio controls src={fullTrackPath} className="w-full" />
+          </div>
+        )}
+        <div>
+          <label className="btn-secondary cursor-pointer inline-block">
+            {uploadingMp3 ? 'Загрузка...' : fullTrackPath ? 'Заменить MP3' : 'Загрузить MP3'}
+            <input
+              type="file"
+              accept=".mp3,audio/mpeg"
+              className="hidden"
+              onChange={handleUploadMp3}
+              disabled={uploadingMp3}
+            />
+          </label>
+        </div>
+      </div>
+
+      {/* 3. Вопросы для Квиза */}
+      <div className="card p-6 space-y-4">
+        <h2 className="text-lg font-semibold">3. Вопросы для Музыкального квиза ({questions.length})</h2>
+
+        {questions.length > 0 && (
+          <div className="space-y-3">
+            {questions.map((q, idx) => (
+              <div key={q.id} className="p-4 border rounded-lg bg-gray-50">
+                {editingQId === q.id ? (
+                  <div className="space-y-3 bg-white p-4 rounded border border-blue-300">
+                    <div className="font-semibold text-blue-700 text-sm">Редактирование вопроса #{idx + 1}</div>
+                    <div>
+                      <label className="label">Текст вопроса *</label>
+                      <textarea
+                        className="textarea"
+                        rows={2}
+                        value={editQData.question_text}
+                        onChange={(e) => setEditQData({ ...editQData, question_text: e.target.value })}
+                      />
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                      <div>
+                        <label className="label">Правильный ответ *</label>
+                        <input
+                          type="text"
+                          className="input"
+                          value={editQData.answer_text}
+                          onChange={(e) => setEditQData({ ...editQData, answer_text: e.target.value })}
+                        />
+                      </div>
+                      <div>
+                        <label className="label">Старт (сек)</label>
+                        <input
+                          type="number"
+                          step="0.5"
+                          min="0"
+                          className="input"
+                          value={editQData.timecode_start}
+                          onChange={(e) => setEditQData({ ...editQData, timecode_start: e.target.value })}
+                        />
+                      </div>
+                      <div>
+                        <label className="label">Конец (сек)</label>
+                        <input
+                          type="number"
+                          step="0.5"
+                          min="0"
+                          className="input"
+                          value={editQData.timecode_end}
+                          onChange={(e) => setEditQData({ ...editQData, timecode_end: e.target.value })}
+                        />
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-center">
+                      <div>
+                        <label className="label">Комментарий ведущего</label>
+                        <input
+                          type="text"
+                          className="input"
+                          value={editQData.host_comment}
+                          onChange={(e) => setEditQData({ ...editQData, host_comment: e.target.value })}
+                        />
+                      </div>
+                      <label className="flex items-center gap-2 cursor-pointer pt-5">
+                        <input
+                          type="checkbox"
+                          className="w-4 h-4 rounded text-blue-600"
+                          checked={editQData.auto_play_track}
+                          onChange={(e) => setEditQData({ ...editQData, auto_play_track: e.target.checked })}
+                        />
+                        <span className="text-sm font-medium text-gray-800">Автостарт трека</span>
+                      </label>
+                    </div>
+                    <div className="flex gap-2 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => handleSaveEditQuestion(q.id)}
+                        disabled={savingEditQ}
+                        className="btn-primary btn-sm"
+                      >
+                        {savingEditQ ? 'Сохранение...' : 'Сохранить'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingQId(null)}
+                        className="btn-secondary btn-sm"
+                      >
+                        Отмена
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex flex-col md:flex-row justify-between gap-4">
+                    <div className="space-y-1.5 flex-1">
+                      <div className="font-medium text-gray-900">#{idx + 1}. {q.question_text}</div>
+                      <div className="text-sm text-green-700 font-semibold">Ответ: {q.answer_text}</div>
+                      <div className="flex flex-wrap gap-2 text-xs">
+                        <span className={Number(q.auto_play_track ?? 1) ? 'badge-info' : 'badge-warning'}>
+                          {Number(q.auto_play_track ?? 1) ? '▶ Автостарт трека' : '⏸ Без автостарта трека'}
+                        </span>
+                        {(q.timecode_start !== null || q.timecode_end !== null) && (
+                          <span className="badge bg-gray-200 text-gray-700">
+                            Таймкод: {q.timecode_start ?? 0}с — {q.timecode_end ?? 'конец'}с
+                          </span>
+                        )}
+                      </div>
+                      {q.host_comment && (
+                        <div className="text-xs text-gray-500 italic">Комментарий: {q.host_comment}</div>
+                      )}
+                      {q.media_path && q.media_type === 'image' && (
+                        <img src={q.media_path} alt="Медиа вопроса" className="mt-2 max-h-36 rounded border bg-white" />
+                      )}
+                      {q.media_path && q.media_type === 'video' && (
+                        <video src={q.media_path} controls className="mt-2 max-h-40 rounded border bg-black" />
+                      )}
+                    </div>
+
+                    <div className="flex md:flex-col gap-2 self-start shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => startEditQuestion(q)}
+                        className="btn-secondary btn-sm"
+                      >
+                        Редактировать
+                      </button>
+                      <label className="btn-secondary btn-sm cursor-pointer text-center">
+                        {uploadingQMediaId === q.id ? 'Загрузка...' : q.media_path ? 'Заменить медиа' : '+ Картинка/Видео'}
+                        <input
+                          type="file"
+                          accept="image/*,video/mp4,video/webm"
+                          className="hidden"
+                          disabled={uploadingQMediaId === q.id}
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (f) handleUploadExistingQMedia(q.id, f);
+                          }}
+                        />
+                      </label>
+                      <button onClick={() => handleDeleteQuestion(q.id)} className="btn-danger btn-sm">
+                        Удалить
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+
+
+        <form onSubmit={handleAddQuestion} className="border-t pt-4 space-y-3">
+          <h3 className="font-medium text-gray-800">Добавить вопрос к этому треку</h3>
+          <div>
+            <label className="label">Текст вопроса *</label>
+            <textarea
+              className="textarea"
+              rows={2}
+              placeholder="Например: Угадайте песню по ребусу на экране"
+              value={qText}
+              onChange={(e) => setQText(e.target.value)}
+              required
+            />
+          </div>
+          <div>
+            <label className="label">Тип вопроса</label>
+            <select
+              className="select"
+              value={qType}
+              onChange={(e) => {
+                const nextType = e.target.value as any;
+                setQType(nextType);
+                if (nextType === 'single_choice') {
+                  setQOptions((prev) => prev.map((o, i) => ({ ...o, is_correct: i === 0 })));
+                }
+              }}
+            >
+              <option value="text">Текстовый ответ (пишут на бланке)</option>
+              <option value="single_choice">Тест: выбор ОДНОГО варианта (A, B, C, D)</option>
+              <option value="multiple_choice">Тест: выбор НЕСКОЛЬКИХ вариантов</option>
+            </select>
+          </div>
+
+          {qType !== 'text' && (
+            <div className="p-3 bg-blue-50/60 border border-blue-200 rounded-lg space-y-2">
+              <div className="text-xs font-semibold text-blue-800">
+                Варианты ответа (отметьте правильный{qType === 'multiple_choice' ? 'е' : ''}):
+              </div>
+              {qOptions.map((opt, idx) => (
+                <div key={idx} className="flex items-center gap-2">
+                  <input
+                    type={qType === 'single_choice' ? 'radio' : 'checkbox'}
+                    name="correct_option"
+                    checked={opt.is_correct}
+                    onChange={() => handleOptionCorrectToggle(idx)}
+                    className="w-4 h-4 text-green-600 cursor-pointer"
+                  />
+                  <span className="font-bold text-sm w-5">{letters[idx]})</span>
+                  <input
+                    type="text"
+                    className="input py-1.5 text-sm bg-white"
+                    placeholder={`Вариант ${letters[idx]}`}
+                    value={opt.text}
+                    onChange={(e) => handleOptionChange(idx, e.target.value)}
+                  />
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div>
+              <label className="label">Правильный ответ *</label>
+              <input
+                type="text"
+                className="input"
+                placeholder="Кино — Группа крови"
+                value={qAnswer}
+                onChange={(e) => setQAnswer(e.target.value)}
+                required
+              />
+            </div>
+            <div>
+              <label className="label">Старт фрагмента (сек)</label>
+              <input
+                type="number"
+                step="0.5"
+                min="0"
+                className="input"
+                placeholder="0"
+                value={qStart}
+                onChange={(e) => setQStart(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="label">Конец фрагмента (сек)</label>
+              <input
+                type="number"
+                step="0.5"
+                min="0"
+                className="input"
+                placeholder="30"
+                value={qEnd}
+                onChange={(e) => setQEnd(e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-center pt-1">
+            <div>
+              <label className="label">Картинка (ребус) или видео к вопросу</label>
+              <input
+                type="file"
+                accept="image/*,video/mp4,video/webm"
+                className="input text-sm"
+                onChange={(e) => setQMediaFile(e.target.files?.[0] || null)}
+              />
+            </div>
+            <label className="flex items-center gap-2 cursor-pointer pt-5">
+              <input
+                type="checkbox"
+                className="w-4 h-4 rounded text-blue-600"
+                checked={qAutoPlay}
+                onChange={(e) => setQAutoPlay(e.target.checked)}
+              />
+              <span className="text-sm font-medium text-gray-800">
+                Воспроизводить трек автоматически на вопросе
+              </span>
+            </label>
+          </div>
+
+          <div>
+            <label className="label">Комментарий для ведущего (необязательно)</label>
+            <input
+              type="text"
+              className="input"
+              placeholder="Интересный факт о песне"
+              value={qComment}
+              onChange={(e) => setQComment(e.target.value)}
+            />
+          </div>
+
+          <button type="submit" disabled={addingQ} className="btn-primary">
+            {addingQ ? 'Добавление...' : '+ Добавить вопрос'}
+          </button>
+        </form>
+      </div>
+    </div>
+  );
+}

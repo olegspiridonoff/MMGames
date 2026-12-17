@@ -277,7 +277,7 @@ class FileUploader
         if (function_exists('finfo_open')) {
             $finfo = finfo_open(FILEINFO_MIME_TYPE);
             $mime = finfo_file($finfo, $filePath);
-            finfo_close($finfo);
+            // finfo_close() удалён: в PHP 8.5+ объявлен Deprecated
             return $mime ?: '';
         }
 
@@ -291,38 +291,30 @@ class FileUploader
 
     /**
      * Переместить файл с поддержкой cross-disk.
-     * Сначала пробуем rename() (быстрее, если на одном диске).
-     * При ошибке — copy() + unlink().
+     * Используем ТОЛЬКО copy() + unlink() для корректного наследования ACL-прав в Windows/IIS.
+     * rename() переносит старые права временной папки, что вызывает HTTP 401.3.
      */
     private function moveFile(string $source, string $destination): void
     {
-        // Пробуем rename (работает только в пределах одной файловой системы)
-        $renamed = @rename($source, $destination);
+        // Копируем файл (гарантирует наследование прав целевой папки)
+        $copied = @copy($source, $destination);
 
-        if (!$renamed) {
-            // Cross-disk: копируем и удаляем оригинал
-            $copied = @copy($source, $destination);
-
-            if (!$copied) {
-                $error = error_get_last();
-                throw new \RuntimeException(
-                    'Failed to copy file: ' . ($error['message'] ?? 'unknown error')
-                );
-            }
-
-            // Удаляем временный файл
-            @unlink($source);
+        if (!$copied) {
+            $error = error_get_last();
+            throw new \RuntimeException(
+                'Failed to copy file: ' . ($error['message'] ?? 'unknown error')
+            );
         }
 
-        // Выставляем права чтения для IIS (IUSR / IIS_IUSRS)
-        // На Windows это наследуется от родительской папки, но на всякий случай
-        if (DIRECTORY_SEPARATOR !== '\\') {
-            // Только для Linux/Unix
-            @chmod($destination, 0644);
-        }
+        // Удаляем временный файл
+        @unlink($source);
 
         // На Windows IIS наследует права от родительской директории автоматически
         // если Virtual Directory настроен корректно
+        // На Linux/Unix выставляем права явно
+        if (DIRECTORY_SEPARATOR !== '\\') {
+            @chmod($destination, 0644);
+        }
     }
 
     /**
