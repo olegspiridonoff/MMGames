@@ -33,7 +33,8 @@ class QuizController
         $questions = [];
 
         if ($type === 'music' || $trackId !== null) {
-            $sql = 'SELECT q.*, mt.title as track_title, mt.artist as track_artist 
+            $sql = 'SELECT q.*, mt.title as track_title, mt.artist as track_artist,
+                    (SELECT GROUP_CONCAT(theme_id) FROM music_track_themes WHERE music_track_id = mt.id) as theme_ids_str
                     FROM music_track_questions q 
                     JOIN music_tracks mt ON q.music_track_id = mt.id';
             $params = [];
@@ -57,12 +58,17 @@ class QuizController
             foreach ($musicQuestions as &$q) {
                 $q['question_type'] = 'music';
                 $q['answer_options'] = $q['answer_options'] ? json_decode($q['answer_options'], true) : null;
+                $q['theme_ids'] = !empty($q['theme_ids_str'])
+                    ? array_map('intval', explode(',', $q['theme_ids_str']))
+                    : [];
+                unset($q['theme_ids_str']);
             }
             $questions = array_merge($questions, $musicQuestions);
         }
 
         if ($type === 'movie' || $movieId !== null) {
-            $sql = 'SELECT q.*, m.title as movie_title, m.director as movie_director 
+            $sql = 'SELECT q.*, m.title as movie_title, m.director as movie_director,
+                    (SELECT GROUP_CONCAT(theme_id) FROM movie_themes WHERE movie_id = m.id) as theme_ids_str
                     FROM movie_questions q 
                     JOIN movies m ON q.movie_id = m.id';
             $params = [];
@@ -86,6 +92,10 @@ class QuizController
             foreach ($movieQuestions as &$q) {
                 $q['question_type'] = 'movie';
                 $q['answer_options'] = $q['answer_options'] ? json_decode($q['answer_options'], true) : null;
+                $q['theme_ids'] = !empty($q['theme_ids_str'])
+                    ? array_map('intval', explode(',', $q['theme_ids_str']))
+                    : [];
+                unset($q['theme_ids_str']);
             }
             $questions = array_merge($questions, $movieQuestions);
         }
@@ -123,28 +133,30 @@ class QuizController
 
         $answerOptions = $request->input('answer_options');
         $answerType = $request->input('answer_type', 'text');
+        if (!in_array($answerType, ['text', 'single_choice', 'multiple_choice'], true)) {
+            $answerType = 'text';
+        }
         $timecodeStart = $request->input('timecode_start');
         $timecodeEnd = $request->input('timecode_end');
         $hostComment = $request->input('host_comment');
-        $difficulty = (int) $request->input('difficulty', 1);
-        $sortOrder = (int) $request->input('sort_order', 0);
+        $autoPlay = $request->input('auto_play_track', true) ? 1 : 0;
 
         $id = $db->insert(
             'INSERT INTO music_track_questions 
-             (music_track_id, question_text, answer_text, answer_options, answer_type, 
-              timecode_start, timecode_end, host_comment, difficulty, sort_order) 
-             VALUES (:track_id, :question, :answer, :options, :type, :start, :end, :comment, :diff, :sort)',
+             (music_track_id, question_text, answer_text, answer_options, answer_type, timecode_start, timecode_end, host_comment, auto_play_track) 
+             VALUES (:track_id, :question, :answer, :options, :type, :start, :end, :comment, :auto_play)',
             [
-                ':track_id' => $trackId,
-                ':question' => $questionText,
-                ':answer'   => $answerText,
-                ':options'  => $answerOptions ? json_encode($answerOptions, JSON_UNESCAPED_UNICODE) : null,
-                ':type'     => $answerType,
-                ':start'    => $timecodeStart,
-                ':end'      => $timecodeEnd,
-                ':comment'  => $hostComment,
-                ':diff'     => $difficulty,
-                ':sort'     => $sortOrder,
+                ':track_id'  => $trackId,
+                ':question'  => $questionText,
+                ':answer'    => $answerText,
+                ':options'   => is_array($answerOptions) && count($answerOptions) > 0
+                    ? json_encode($answerOptions, JSON_UNESCAPED_UNICODE)
+                    : null,
+                ':type'      => $answerType,
+                ':start'     => $timecodeStart !== null && $timecodeStart !== '' ? (float) $timecodeStart : null,
+                ':end'       => $timecodeEnd !== null && $timecodeEnd !== '' ? (float) $timecodeEnd : null,
+                ':comment'   => $hostComment,
+                ':auto_play' => $autoPlay,
             ]
         );
 
@@ -187,34 +199,40 @@ class QuizController
 
         $answerOptions = $request->input('answer_options');
         $answerType = $request->input('answer_type', 'text');
+        if (!in_array($answerType, ['text', 'single_choice', 'multiple_choice'], true)) {
+            $answerType = 'text';
+        }
         $timecodeStart = $request->input('timecode_start');
         $timecodeEnd = $request->input('timecode_end');
         $screenshotPath = $request->input('screenshot_path');
         $hostComment = $request->input('host_comment');
+        $autoPlayClip = $request->input('auto_play_clip', true) ? 1 : 0;
         $difficulty = (int) $request->input('difficulty', 1);
         $sortOrder = (int) $request->input('sort_order', 0);
 
         $id = $db->insert(
             'INSERT INTO movie_questions 
              (movie_id, question_text, answer_text, answer_options, answer_type, 
-              timecode_start, timecode_end, screenshot_path, host_comment, difficulty, sort_order) 
-             VALUES (:movie_id, :question, :answer, :options, :type, :start, :end, :screenshot, :comment, :diff, :sort)',
+              timecode_start, timecode_end, screenshot_path, host_comment, auto_play_clip, difficulty, sort_order) 
+             VALUES (:movie_id, :question, :answer, :options, :type, :start, :end, :screenshot, :comment, :auto_play, :diff, :sort)',
             [
                 ':movie_id'   => $movieId,
                 ':question'   => $questionText,
                 ':answer'     => $answerText,
-                ':options'    => $answerOptions ? json_encode($answerOptions, JSON_UNESCAPED_UNICODE) : null,
+                ':options'    => is_array($answerOptions) && count($answerOptions) > 0
+                    ? json_encode($answerOptions, JSON_UNESCAPED_UNICODE)
+                    : null,
                 ':type'       => $answerType,
-                ':start'      => $timecodeStart,
-                ':end'        => $timecodeEnd,
+                ':start'      => $timecodeStart !== null && $timecodeStart !== '' ? (float) $timecodeStart : null,
+                ':end'        => $timecodeEnd !== null && $timecodeEnd !== '' ? (float) $timecodeEnd : null,
                 ':screenshot' => $screenshotPath,
                 ':comment'    => $hostComment,
+                ':auto_play'  => $autoPlayClip,
                 ':diff'       => $difficulty,
                 ':sort'       => $sortOrder,
             ]
         );
 
-        // Обновляем флаг has_quiz_questions у фильма
         $db->execute('UPDATE movies SET has_quiz_questions = 1 WHERE id = :id', [':id' => $movieId]);
 
         $question = $db->fetch('SELECT * FROM movie_questions WHERE id = :id', [':id' => $id]);
@@ -225,21 +243,26 @@ class QuizController
 
     /**
      * PUT /api/v1/quiz-questions/{id}
-     * Обновить вопрос (универсальный для music/movie).
+     * Обновить вопрос (с учётом ?type=movie|music).
      */
     public function updateQuestion(Request $request, int $id): void
     {
         $db = Database::getInstance();
+        $reqType = $request->query('type') ?? $request->input('question_type');
 
-        // Пробуем найти в music_track_questions
-        $question = $db->fetch('SELECT * FROM music_track_questions WHERE id = :id', [':id' => $id]);
-        $table = 'music_track_questions';
-        $idField = 'music_track_id';
-
-        if (!$question) {
+        if ($reqType === 'movie') {
             $question = $db->fetch('SELECT * FROM movie_questions WHERE id = :id', [':id' => $id]);
             $table = 'movie_questions';
-            $idField = 'movie_id';
+        } elseif ($reqType === 'music') {
+            $question = $db->fetch('SELECT * FROM music_track_questions WHERE id = :id', [':id' => $id]);
+            $table = 'music_track_questions';
+        } else {
+            $question = $db->fetch('SELECT * FROM music_track_questions WHERE id = :id', [':id' => $id]);
+            $table = 'music_track_questions';
+            if (!$question) {
+                $question = $db->fetch('SELECT * FROM movie_questions WHERE id = :id', [':id' => $id]);
+                $table = 'movie_questions';
+            }
         }
 
         if (!$question) {
@@ -251,15 +274,24 @@ class QuizController
         $params = [':id' => $id];
 
         $fields = ['question_text', 'answer_text', 'answer_type', 'timecode_start', 'timecode_end', 'host_comment', 'difficulty', 'sort_order'];
+        if ($table === 'music_track_questions') {
+            $fields[] = 'auto_play_track';
+        }
         if ($table === 'movie_questions') {
             $fields[] = 'screenshot_path';
+            $fields[] = 'auto_play_clip';
         }
 
         foreach ($fields as $field) {
             $value = $request->input($field);
             if ($value !== null) {
-                if (in_array($field, ['difficulty', 'sort_order'], true)) {
+                if ($field === 'auto_play_clip' || $field === 'auto_play_track') {
+                    $value = ((int) $value) ? 1 : 0;
+                } elseif (in_array($field, ['difficulty', 'sort_order'], true)) {
                     $value = (int) $value;
+                }
+                if (in_array($field, ['timecode_start', 'timecode_end'], true) && $value === '') {
+                    $value = null;
                 }
                 $updates[] = "{$field} = :{$field}";
                 $params[":{$field}"] = $value;
@@ -285,18 +317,22 @@ class QuizController
 
     /**
      * DELETE /api/v1/quiz-questions/{id}
-     * Удалить вопрос.
+     * Удалить вопрос (с учётом ?type=movie|music).
      */
     public function deleteQuestion(Request $request, int $id): void
     {
         $db = Database::getInstance();
+        $reqType = $request->query('type');
 
-        // Пробуем удалить из music_track_questions
-        $deleted = $db->execute('DELETE FROM music_track_questions WHERE id = :id', [':id' => $id]);
-
-        if ($deleted === 0) {
-            // Пробуем из movie_questions
+        if ($reqType === 'movie') {
             $deleted = $db->execute('DELETE FROM movie_questions WHERE id = :id', [':id' => $id]);
+        } elseif ($reqType === 'music') {
+            $deleted = $db->execute('DELETE FROM music_track_questions WHERE id = :id', [':id' => $id]);
+        } else {
+            $deleted = $db->execute('DELETE FROM music_track_questions WHERE id = :id', [':id' => $id]);
+            if ($deleted === 0) {
+                $deleted = $db->execute('DELETE FROM movie_questions WHERE id = :id', [':id' => $id]);
+            }
         }
 
         if ($deleted === 0) {
@@ -306,6 +342,7 @@ class QuizController
 
         Response::noContent();
     }
+
 
     // ============================================================
     // СЕССИИ КВИЗА
@@ -512,7 +549,7 @@ class QuizController
 
     /**
      * POST /api/v1/quiz-sessions/{id}/auto-generate
-     * Автогенерация сессии из тематик.
+     * Автогенерация сессии из тематик без дубликатов.
      */
     public function autoGenerate(Request $request, int $id): void
     {
@@ -524,11 +561,11 @@ class QuizController
             return;
         }
 
-        $themeIds = $request->input('theme_ids', []);
-        $roundsCount = (int) $request->input('rounds', 3);
-        $questionsPerRound = (int) $request->input('questions_per_round', 5);
+        $themeIds = array_values(array_unique(array_map('intval', (array) $request->input('theme_ids', []))));
+        $roundsCount = max(1, (int) $request->input('rounds', 3));
+        $questionsPerRound = max(1, (int) $request->input('questions_per_round', 5));
 
-        if (empty($themeIds) || !is_array($themeIds)) {
+        if (empty($themeIds)) {
             Response::error('theme_ids array is required', 422);
             return;
         }
@@ -538,7 +575,8 @@ class QuizController
         // Удаляем старые раунды
         $db->execute('DELETE FROM quiz_session_rounds WHERE quiz_session_id = :id', [':id' => $id]);
 
-        // Для каждого раунда подбираем вопросы
+        $usedQuestionIds = [];
+
         for ($roundNum = 1; $roundNum <= $roundsCount; $roundNum++) {
             $roundId = $db->insert(
                 'INSERT INTO quiz_session_rounds (quiz_session_id, round_number, round_name, sort_order) 
@@ -551,66 +589,160 @@ class QuizController
                 ]
             );
 
-            // Подбираем вопросы из указанных тематик
+            $themePlaceholders = implode(',', array_fill(0, count($themeIds), '?'));
+            $sqlParams = $themeIds;
+            $excludeSql = '';
+
+            if (!empty($usedQuestionIds)) {
+                $excludePlaceholders = implode(',', array_fill(0, count($usedQuestionIds), '?'));
+                $excludeSql = " AND q.id NOT IN ({$excludePlaceholders})";
+                $sqlParams = array_merge($sqlParams, $usedQuestionIds);
+            }
+            $sqlParams[] = $questionsPerRound;
+
             if ($type === 'music') {
-                $placeholders = implode(',', array_fill(0, count($themeIds), '?'));
                 $questions = $db->fetchAll(
-                    "SELECT q.id FROM music_track_questions q 
+                    "SELECT DISTINCT q.id FROM music_track_questions q 
                      JOIN music_track_themes mtt ON q.music_track_id = mtt.music_track_id 
-                     WHERE mtt.theme_id IN ({$placeholders}) 
+                     WHERE mtt.theme_id IN ({$themePlaceholders}){$excludeSql}
                      ORDER BY RAND() 
                      LIMIT ?",
-                    array_merge(array_map('intval', $themeIds), [$questionsPerRound])
+                    $sqlParams
                 );
-
-                $sortOrder = 0;
-                foreach ($questions as $q) {
-                    $sortOrder++;
-                    $db->insert(
-                        'INSERT INTO quiz_session_questions (quiz_session_round_id, question_type, source_question_id, sort_order) 
-                         VALUES (:round_id, :type, :q_id, :sort)',
-                        [
-                            ':round_id' => $roundId,
-                            ':type'     => 'music',
-                            ':q_id'     => $q['id'],
-                            ':sort'     => $sortOrder,
-                        ]
-                    );
-                }
             } else {
-                $placeholders = implode(',', array_fill(0, count($themeIds), '?'));
                 $questions = $db->fetchAll(
-                    "SELECT q.id FROM movie_questions q 
+                    "SELECT DISTINCT q.id FROM movie_questions q 
                      JOIN movie_themes mt ON q.movie_id = mt.movie_id 
-                     WHERE mt.theme_id IN ({$placeholders}) 
+                     WHERE mt.theme_id IN ({$themePlaceholders}){$excludeSql}
                      ORDER BY RAND() 
                      LIMIT ?",
-                    array_merge(array_map('intval', $themeIds), [$questionsPerRound])
+                    $sqlParams
                 );
+            }
 
-                $sortOrder = 0;
-                foreach ($questions as $q) {
-                    $sortOrder++;
-                    $db->insert(
-                        'INSERT INTO quiz_session_questions (quiz_session_round_id, question_type, source_question_id, sort_order) 
-                         VALUES (:round_id, :type, :q_id, :sort)',
-                        [
-                            ':round_id' => $roundId,
-                            ':type'     => 'movie',
-                            ':q_id'     => $q['id'],
-                            ':sort'     => $sortOrder,
-                        ]
-                    );
-                }
+            $sortOrder = 0;
+            foreach ($questions as $q) {
+                $qId = (int) $q['id'];
+                $usedQuestionIds[] = $qId;
+                $sortOrder++;
+                $db->insert(
+                    'INSERT INTO quiz_session_questions (quiz_session_round_id, question_type, source_question_id, sort_order) 
+                     VALUES (:round_id, :type, :q_id, :sort)',
+                    [
+                        ':round_id' => $roundId,
+                        ':type'     => $type,
+                        ':q_id'     => $qId,
+                        ':sort'     => $sortOrder,
+                    ]
+                );
             }
         }
 
-        // Обновляем статус
         $db->execute("UPDATE quiz_sessions SET status = 'ready' WHERE id = :id", [':id' => $id]);
-
-        // Возвращаем полную сессию
         $this->showSession($request, $id);
     }
+
+    /**
+     * POST /api/v1/quiz-session-rounds/{id}/questions
+     * Добавить вопрос вручную в раунд квиза.
+     */
+    public function addRoundQuestion(Request $request, int|string $id): void
+    {
+        $roundId = (int) $id;
+        $db = Database::getInstance();
+
+        $round = $db->fetch(
+            'SELECT r.*, s.type as session_type, s.id as session_id 
+             FROM quiz_session_rounds r 
+             JOIN quiz_sessions s ON r.quiz_session_id = s.id 
+             WHERE r.id = :id',
+            [':id' => $roundId]
+        );
+        if (!$round) {
+            Response::notFound('Quiz round not found');
+            return;
+        }
+
+        $sourceQuestionId = (int) $request->input('source_question_id', 0);
+        if ($sourceQuestionId <= 0) {
+            Response::error('source_question_id is required', 422);
+            return;
+        }
+
+        $qType = $round['session_type'];
+
+        // Проверяем, что вопрос ещё не добавлен в эту сессию
+        $exists = $db->fetch(
+            'SELECT sq.id FROM quiz_session_questions sq
+             JOIN quiz_session_rounds sr ON sq.quiz_session_round_id = sr.id
+             WHERE sr.quiz_session_id = :session_id 
+               AND sq.question_type = :qtype 
+               AND sq.source_question_id = :qid',
+            [
+                ':session_id' => (int) $round['session_id'],
+                ':qtype'      => $qType,
+                ':qid'        => $sourceQuestionId,
+            ]
+        );
+        if ($exists) {
+            Response::error('Этот вопрос уже добавлен в данный квиз', 422);
+            return;
+        }
+
+        $maxSort = (int) $db->fetchColumn(
+            'SELECT COALESCE(MAX(sort_order), 0) FROM quiz_session_questions WHERE quiz_session_round_id = :rid',
+            [':rid' => $roundId]
+        );
+
+        $newId = $db->insert(
+            'INSERT INTO quiz_session_questions (quiz_session_round_id, question_type, source_question_id, sort_order) 
+             VALUES (:round_id, :type, :q_id, :sort)',
+            [
+                ':round_id' => $roundId,
+                ':type'     => $qType,
+                ':q_id'     => $sourceQuestionId,
+                ':sort'     => $maxSort + 1,
+            ]
+        );
+
+        Response::created(['id' => $newId]);
+    }
+
+    /**
+     * DELETE /api/v1/quiz-session-questions/{id}
+     * Удалить вопрос из раунда квиза.
+     */
+    public function deleteRoundQuestion(Request $request, int|string $id): void
+    {
+        $sqId = (int) $id;
+        $db = Database::getInstance();
+
+        $row = $db->fetch('SELECT * FROM quiz_session_questions WHERE id = :id', [':id' => $sqId]);
+        if (!$row) {
+            Response::notFound('Session question not found');
+            return;
+        }
+
+        $roundId = (int) $row['quiz_session_round_id'];
+        $db->execute('DELETE FROM quiz_session_questions WHERE id = :id', [':id' => $sqId]);
+
+        // Пересчитываем sort_order оставшихся вопросов раунда
+        $remaining = $db->fetchAll(
+            'SELECT id FROM quiz_session_questions WHERE quiz_session_round_id = :rid ORDER BY sort_order, id',
+            [':rid' => $roundId]
+        );
+        $order = 0;
+        foreach ($remaining as $item) {
+            $order++;
+            $db->execute(
+                'UPDATE quiz_session_questions SET sort_order = :sort WHERE id = :id',
+                [':sort' => $order, ':id' => $item['id']]
+            );
+        }
+
+        Response::success(['deleted' => true]);
+    }
+
 
     /**
      * GET /api/v1/quiz-sessions/{id}/print-blanks
@@ -651,5 +783,213 @@ class QuizController
         }
 
         Response::success($blanksData);
+    }
+	    /**
+     * POST /api/v1/quiz-questions/{id}/upload-media
+     * Загрузка картинки (ребуса) или видео к вопросу квиза.
+     */
+    public function uploadQuestionMedia(Request $request, int|string $id): void
+    {
+        $id = (int) $id;
+        $db = Database::getInstance();
+
+        $question = $db->fetch('SELECT * FROM music_track_questions WHERE id = :id', [':id' => $id]);
+        if (!$question) {
+            Response::notFound('Question not found');
+            return;
+        }
+
+        $file = $request->file('file');
+        if (!$file) {
+            Response::error('No file uploaded', 422);
+            return;
+        }
+
+        $ext = strtolower(pathinfo($file['name'], PATHINFO_EXTENSION));
+        $isImage = in_array($ext, ['jpg', 'jpeg', 'png', 'webp', 'gif'], true);
+        $isVideo = in_array($ext, ['mp4', 'webm'], true);
+
+        if (!$isImage && !$isVideo) {
+            Response::error('Allowed formats: jpg, png, webp, gif, mp4, webm', 422);
+            return;
+        }
+
+        $uploader = new \App\Core\FileUploader();
+        if (!empty($question['media_path'])) {
+            $uploader->delete($question['media_path']);
+        }
+
+        $subDir = $isImage ? 'screenshots' : 'video';
+        $mediaType = $isImage ? 'image' : 'video';
+        $allowedExt = $isImage ? ['jpg', 'jpeg', 'png', 'webp', 'gif'] : ['mp4', 'webm'];
+        $uploadResult = $uploader->upload($file, $subDir, $allowedExt);
+        $savedPath = is_array($uploadResult) 
+            ? ($uploadResult['url'] ?? $uploadResult['relative_path'] ?? '') 
+            : (string) $uploadResult;
+
+        $db->execute(
+            'UPDATE music_track_questions SET media_type = :mtype, media_path = :mpath WHERE id = :id',
+            [
+                ':mtype' => $mediaType,
+                ':mpath' => $savedPath,
+                ':id'    => $id,
+            ]
+        );
+
+        Response::success([
+            'media_type' => $mediaType,
+            'media_path' => $savedPath,
+        ]);
+    }
+	    /**
+     * DELETE /api/v1/quiz-questions/{id}/media
+     * Удалить прикреплённое медиа у вопроса (?type=music|movie).
+     */
+    public function deleteQuestionMedia(Request $request, int|string $id): void
+    {
+        $id = (int) $id;
+        $db = Database::getInstance();
+        $reqType = $request->query('type') ?? 'music';
+        $table = $reqType === 'movie' ? 'movie_questions' : 'music_track_questions';
+
+        $question = $db->fetch("SELECT * FROM {$table} WHERE id = :id", [':id' => $id]);
+        if (!$question) {
+            Response::notFound('Question not found');
+            return;
+        }
+
+        if (!empty($question['media_path'])) {
+            $uploader = new \App\Core\FileUploader();
+            $uploader->delete($question['media_path']);
+        }
+
+        $db->execute(
+            "UPDATE {$table} SET media_type = 'none', media_path = NULL WHERE id = :id",
+            [':id' => $id]
+        );
+
+        Response::success(['media_type' => 'none', 'media_path' => null]);
+    }
+
+	
+	    /**
+     * POST /api/v1/quiz-sessions/{id}/upload-bg
+     * Загрузка фонового изображения для квиза (сохраняется в config.bg_image).
+     */
+    public function uploadBackground(Request $request, int|string $id): void
+    {
+        $id = (int) $id;
+        $db = Database::getInstance();
+
+        $session = $db->fetch('SELECT * FROM quiz_sessions WHERE id = :id', [':id' => $id]);
+        if (!$session) {
+            Response::notFound('Quiz session not found');
+            return;
+        }
+
+        $file = $request->file('file');
+        if (!$file) {
+            Response::error('No file uploaded', 422);
+            return;
+        }
+
+        $ext = strtolower(pathinfo($file['name'], PATHINFO_EXTENSION));
+        $allowedExt = ['jpg', 'jpeg', 'png', 'webp'];
+        if (!in_array($ext, $allowedExt, true)) {
+            Response::error('Allowed formats: jpg, jpeg, png, webp', 422);
+            return;
+        }
+
+        // Проверка разрешения на сервере (не менее 1080px по высоте)
+        $imgInfo = @getimagesize($file['tmp_name']);
+        if (!$imgInfo || $imgInfo[1] < 1080) {
+            Response::error('Image height must be at least 1080px', 422);
+            return;
+        }
+
+        $config = json_decode($session['config'] ?? '{}', true) ?: [];
+        $uploader = new \App\Core\FileUploader();
+
+        if (!empty($config['bg_image'])) {
+            $uploader->delete($config['bg_image']);
+        }
+
+        $uploadResult = $uploader->upload($file, 'screenshots', $allowedExt);
+        $savedUrl = is_array($uploadResult)
+            ? ($uploadResult['url'] ?? $uploadResult['relative_path'] ?? '')
+            : (string) $uploadResult;
+
+        $config['bg_image'] = $savedUrl;
+
+        $db->execute(
+            'UPDATE quiz_sessions SET config = :config WHERE id = :id',
+            [
+                ':config' => json_encode($config, JSON_UNESCAPED_UNICODE),
+                ':id'     => $id,
+            ]
+        );
+
+        Response::success(['bg_image' => $savedUrl, 'config' => $config]);
+    }
+	    /**
+     * POST /api/v1/quiz-sessions/{id}/upload-victory
+     * Загрузка победной анимации (gif/mp4/webm) или фанфар (mp3/wav/ogg) в config квиза.
+     */
+    public function uploadVictoryMedia(Request $request, int|string $id): void
+    {
+        $id = (int) $id;
+        $db = Database::getInstance();
+
+        $session = $db->fetch('SELECT * FROM quiz_sessions WHERE id = :id', [':id' => $id]);
+        if (!$session) {
+            Response::notFound('Quiz session not found');
+            return;
+        }
+
+        $file = $request->file('file');
+        if (!$file) {
+            Response::error('No file uploaded', 422);
+            return;
+        }
+
+        $ext = strtolower(pathinfo($file['name'], PATHINFO_EXTENSION));
+        $isAnim = in_array($ext, ['gif', 'mp4', 'webm'], true);
+        $isAudio = in_array($ext, ['mp3', 'wav', 'ogg'], true);
+
+        if (!$isAnim && !$isAudio) {
+            Response::error('Allowed formats: gif, mp4, webm, mp3, wav, ogg', 422);
+            return;
+        }
+
+        $config = json_decode($session['config'] ?? '{}', true) ?: [];
+        $uploader = new \App\Core\FileUploader();
+
+        $key = $isAnim ? 'victory_media' : 'victory_fanfare';
+        $subDir = $isAnim ? 'video' : 'music';
+        $allowedExt = $isAnim ? ['gif', 'mp4', 'webm'] : ['mp3', 'wav', 'ogg'];
+
+        if (!empty($config[$key])) {
+            $uploader->delete($config[$key]);
+        }
+
+        $uploadResult = $uploader->upload($file, $subDir, $allowedExt);
+        $savedUrl = is_array($uploadResult)
+            ? ($uploadResult['url'] ?? $uploadResult['relative_path'] ?? '')
+            : (string) $uploadResult;
+
+        $config[$key] = $savedUrl;
+        if ($isAnim) {
+            $config['victory_media_type'] = $ext === 'gif' ? 'image' : 'video';
+        }
+
+        $db->execute(
+            'UPDATE quiz_sessions SET config = :config WHERE id = :id',
+            [
+                ':config' => json_encode($config, JSON_UNESCAPED_UNICODE),
+                ':id'     => $id,
+            ]
+        );
+
+        Response::success(['config' => $config]);
     }
 }

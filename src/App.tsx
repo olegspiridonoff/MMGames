@@ -7,6 +7,12 @@ import AdminLayout from './admin/components/Layout/AdminLayout';
 import LoginPage from './admin/pages/LoginPage';
 import Dashboard from './admin/pages/Dashboard';
 import ThemesPage from './admin/pages/ThemesPage';
+import MusicTracksPage from './admin/pages/MusicTracksPage';
+import MusicTrackEditPage from './admin/pages/MusicTrackEditPage';
+import MoviesPage from './admin/pages/MoviesPage';
+import MovieEditPage from './admin/pages/MovieEditPage';
+import QuizBuilderPage from './admin/pages/QuizBuilderPage';
+import QuizGameScreen from './game/pages/QuizGameScreen';
 
 export default function App() {
   return (
@@ -22,10 +28,11 @@ export default function App() {
         <Route path="/admin" element={<AdminLayout />}>
           <Route index element={<Dashboard />} />
           <Route path="themes" element={<ThemesPage />} />
-          {/* TODO: добавить остальные страницы в следующих частях */}
-          <Route path="music" element={<PlaceholderPage title="Музыка" />} />
-          <Route path="movies" element={<PlaceholderPage title="Фильмы" />} />
-          <Route path="quiz" element={<PlaceholderPage title="Квиз" />} />
+          <Route path="music" element={<MusicTracksPage />} />
+          <Route path="music/:id" element={<MusicTrackEditPage />} />
+          <Route path="movies" element={<MoviesPage />} />
+          <Route path="movies/:id" element={<MovieEditPage />} />
+          <Route path="quiz" element={<QuizBuilderPage />} />
           <Route path="lotto" element={<PlaceholderPage title="Лото" />} />
           <Route path="melody" element={<PlaceholderPage title="Мелодия" />} />
           <Route path="jeopardy" element={<PlaceholderPage title="Своя игра" />} />
@@ -33,10 +40,11 @@ export default function App() {
           <Route path="settings" element={<PlaceholderPage title="Настройки" />} />
         </Route>
 
-        {/* Игровой экран (будет в Этапе 6) */}
+        {/* Игровые экраны */}
+        <Route path="/game/quiz/:sessionKey" element={<QuizGameScreen />} />
         <Route path="/game/*" element={<PlaceholderPage title="Игровой экран" isGame />} />
 
-        {/* Панель жюри (будет в Этапе 6) */}
+        {/* Панель жюри */}
         <Route path="/jury/*" element={<PlaceholderPage title="Панель жюри" />} />
 
         {/* 404 */}
@@ -46,9 +54,6 @@ export default function App() {
   );
 }
 
-/**
- * Заглушка для страниц, которые будут реализованы позже.
- */
 function PlaceholderPage({ title, isGame = false }: { title: string; isGame?: boolean }) {
   return (
     <div className={isGame ? 'game-screen flex items-center justify-center' : 'flex items-center justify-center h-96'}>
@@ -58,16 +63,13 @@ function PlaceholderPage({ title, isGame = false }: { title: string; isGame?: bo
           {title}
         </h2>
         <p className={isGame ? 'text-gray-300 mt-2' : 'text-gray-600 mt-2'}>
-          Будет реализовано на Этапе 5–6
+          В разработке
         </p>
       </div>
     </div>
   );
 }
 
-/**
- * Страница 404.
- */
 function NotFoundPage() {
   return (
     <div className="min-h-screen flex items-center justify-center bg-gray-100">

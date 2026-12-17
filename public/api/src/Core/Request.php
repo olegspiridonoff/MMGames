@@ -135,19 +135,22 @@ class Request
      */
     public function bearerToken(): ?string
     {
-        $auth = $this->header('authorization');
-        
-        if ($auth === null) {
-            return null;
-        }
-        
-        if (preg_match('/Bearer\s+(.+)$/i', $auth, $matches)) {
+        $auth = $this->header('authorization')
+            ?? ($_SERVER['HTTP_AUTHORIZATION'] ?? null)
+            ?? ($_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ?? null);
+
+        if ($auth !== null && preg_match('/Bearer\s+(.+)$/i', $auth, $matches)) {
             return trim($matches[1]);
         }
-        
+
+        // Резервный заголовок для IIS FastCGI
+        $xToken = $this->header('x-auth-token') ?? ($_SERVER['HTTP_X_AUTH_TOKEN'] ?? null);
+        if (!empty($xToken)) {
+            return trim($xToken);
+        }
+
         return null;
     }
-    
     /**
      * Проверить, является ли запрос JSON.
      */

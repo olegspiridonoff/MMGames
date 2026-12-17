@@ -197,7 +197,7 @@ class MoviesController
             'genre'            => 'genre',
             'imdb_url'         => 'imdb_url',
             'kinopoisk_url'    => 'kinopoisk_url',
-            'duration_seconds' => 'duration',
+            'duration_seconds' => 'duration_seconds',
             'notes'            => 'notes',
         ];
 
@@ -290,7 +290,7 @@ class MoviesController
         }
 
         // Загружаем новый
-        $result = $uploader->upload($file, 'video', ['mp4']);
+        $result = $uploader->upload($file, 'video', ['mp4', 'webm']);
 
         // Обновляем БД
         $db->execute(
@@ -305,6 +305,373 @@ class MoviesController
             'mime'     => $result['mime'],
         ]);
     }
+    /**
+     * DELETE /api/v1/movies/{id}/video
+     * Удалить видеоотрывок фильма.
+     */
+    public function deleteVideo(Request $request, int $id): void
+    {
+        $db = Database::getInstance();
+
+        $movie = $db->fetch('SELECT * FROM movies WHERE id = :id', [':id' => $id]);
+        if (!$movie) {
+            Response::notFound('Movie not found');
+            return;
+        }
+
+        if (!empty($movie['video_clip_path'])) {
+            $uploader = new FileUploader();
+            $uploader->delete($movie['video_clip_path']);
+        }
+
+        $db->execute(
+            'UPDATE movies SET video_clip_path = NULL, has_lotto_entry = 0 WHERE id = :id',
+            [':id' => $id]
+        );
+
+        Response::success(['deleted' => true]);
+    }
+
+    /**
+     * POST /api/v1/movies/{id}/cut-video
+     * Запуск фоновой (асинхронной) нарезки фрагмента через FFmpeg без таймаутов IIS.
+     */
+    public function cutVideoServer(Request $request, int|string $id): void
+    {
+        $id = (int) $id;
+        $db = Database::getInstance();
+
+        $movie = $db->fetch('SELECT * FROM movies WHERE id = :id', [':id' => $id]);
+        if (!$movie) {
+            Response::notFound('Movie not found');
+            return;
+        }
+
+        $sourcePath = trim((string) $request->input('source_path', ''));
+        $parseSec = static function (mixed $val): float {
+            if ($val === null || $val === '') {
+                return 0.0;
+            }
+            if (is_numeric($val)) {
+                return (float) $val;
+            }
+            $parts = array_map('floatval', explode(':', (string) $val));
+            if (count($parts) === 3) {
+                return $parts[0] * 3600 + $parts[1] * 60 + $parts[2];
+            }
+            if (count($parts) === 2) {
+                return $parts[0] * 60 + $parts[1];
+            }
+            return $parts[0] ?? 0.0;
+        };
+
+        $startSec = $request->input('start_sec') !== null
+            ? (float) $request->input('start_sec')
+            : $parseSec($request->input('start_time'));
+        $endSec = $request->input('end_sec') !== null
+            ? (float) $request->input('end_sec')
+            : $parseSec($request->input('end_time'));
+        $duration = $endSec - $startSec;
+
+        if ($sourcePath === '' || !file_exists($sourcePath)) {
+            Response::error('Исходный видеофайл не найден на сервере', 422);
+            return;
+        }
+        if ($duration <= 0.5) {
+            Response::error('Длительность фрагмента должна быть больше 0.5 секунды', 422);
+            return;
+        }
+
+        $uploadBase = rtrim(getenv('UPLOAD_PATH') ?: '', '/\\');
+        if ($uploadBase === '') {
+            Response::error('UPLOAD_PATH не настроен в .env', 500);
+            return;
+        }
+
+        $videoDir = $uploadBase . DIRECTORY_SEPARATOR . 'video';
+        if (!is_dir($videoDir)) {
+            mkdir($videoDir, 0755, true);
+        }
+
+        $jobId = $id . '_' . time() . '_' . random_int(100, 999);
+        $outFilename = 'cut_' . $jobId . '.mp4';
+        $outFullPath = $videoDir . DIRECTORY_SEPARATOR . $outFilename;
+        $outWebUrl = '/uploads/video/' . $outFilename;
+        $jobFile = $videoDir . DIRECTORY_SEPARATOR . 'job_' . $jobId . '.json';
+        $doneFlag = $videoDir . DIRECTORY_SEPARATOR . 'job_' . $jobId . '.done';
+        $logFile = $videoDir . DIRECTORY_SEPARATOR . 'job_' . $jobId . '.log';
+        $batFile = $videoDir . DIRECTORY_SEPARATOR . 'job_' . $jobId . '.bat';
+
+        file_put_contents($jobFile, json_encode([
+            'status'       => 'processing',
+            'movie_id'     => $id,
+            'out_full'     => $outFullPath,
+            'out_url'      => $outWebUrl,
+            'out_filename' => $outFilename,
+            'done_flag'    => $doneFlag,
+            'log_file'     => $logFile,
+            'bat_file'     => $batFile,
+        ], JSON_UNESCAPED_UNICODE));
+
+        $ffmpegBin = getenv('FFMPEG_PATH') ?: 'ffmpeg';
+        // Создаём .bat в UTF-8 (chcp 65001), чтобы кириллица в путях Windows передавалась без искажений
+        $batContent = "@echo off\r\n"
+            . "chcp 65001 >nul\r\n"
+            . "\"{$ffmpegBin}\" -y -hide_banner -loglevel error -ss {$startSec} -i \"{$sourcePath}\" -t {$duration} "
+            . "-threads 0 -vf \"scale='min(1280,iw)':-2\" -c:v libx264 -preset ultrafast -crf 24 -c:a aac -b:a 128k -movflags +faststart \"{$outFullPath}\" 2>\"{$logFile}\"\r\n"
+            . "echo %ERRORLEVEL% >\"{$doneFlag}\"\r\n";
+
+        file_put_contents($batFile, $batContent);
+
+        // Полностью асинхронный запуск фонового процесса в Windows без ожидания
+        pclose(popen('start /B "" cmd /c "' . $batFile . '"', 'r'));
+
+        Response::success([
+            'status' => 'processing',
+            'job_id' => $jobId,
+        ]);
+    }
+
+    /**
+     * GET /api/v1/movies/{id}/cut-status?job_id=...
+     * Проверка готовности фоновой нарезки видео.
+     */
+    public function cutVideoStatus(Request $request, int|string $id): void
+    {
+        $id = (int) $id;
+        $jobId = preg_replace('/[^a-zA-Z0-9_]/', '', (string) $request->query('job_id', ''));
+        $uploadBase = rtrim(getenv('UPLOAD_PATH') ?: '', '/\\');
+        $videoDir = $uploadBase . DIRECTORY_SEPARATOR . 'video';
+        $jobFile = $videoDir . DIRECTORY_SEPARATOR . 'job_' . $jobId . '.json';
+
+        if ($jobId === '' || !file_exists($jobFile)) {
+            Response::notFound('Задача нарезки не найдена');
+            return;
+        }
+
+        $job = json_decode((string) file_get_contents($jobFile), true);
+        $doneFlag = $job['done_flag'] ?? '';
+
+        // Ещё выполняется
+        if ($doneFlag === '' || !file_exists($doneFlag)) {
+            Response::success(['status' => 'processing']);
+            return;
+        }
+
+        $exitCode = (int) trim((string) file_get_contents($doneFlag));
+        $outFull = $job['out_full'] ?? '';
+        $outUrl = $job['out_url'] ?? '';
+        $logFile = $job['log_file'] ?? '';
+        $batFile = $job['bat_file'] ?? '';
+
+        $errText = file_exists($logFile) ? trim((string) file_get_contents($logFile)) : '';
+
+        // Очищаем служебные файлы задачи
+        @unlink($jobFile);
+        @unlink($doneFlag);
+        @unlink($logFile);
+        @unlink($batFile);
+
+        if ($exitCode !== 0 || !file_exists($outFull) || filesize($outFull) === 0) {
+            Response::success([
+                'status' => 'error',
+                'error'  => 'Ошибка FFmpeg: ' . ($errText ?: "код {$exitCode}"),
+            ]);
+            return;
+        }
+
+        $db = Database::getInstance();
+        $movie = $db->fetch('SELECT * FROM movies WHERE id = :id', [':id' => $id]);
+        if ($movie && !empty($movie['video_clip_path']) && $movie['video_clip_path'] !== $outUrl) {
+            try {
+                $uploader = new FileUploader();
+                $uploader->delete($movie['video_clip_path']);
+            } catch (\Throwable) {
+                // Игнорируем блокировку старого файла на Windows
+            }
+        }
+
+        $db->execute(
+            'UPDATE movies SET video_clip_path = :path, has_lotto_entry = 1 WHERE id = :id',
+            [':path' => $outUrl, ':id' => $id]
+        );
+
+        Response::success([
+            'status'   => 'done',
+            'path'     => $outUrl,
+            'filename' => $job['out_filename'] ?? '',
+        ]);
+    }
+
+
+    /**
+     * GET /api/v1/movies/library/stream?path=...&start=...&token=...
+     * Живой предпросмотр видеофайла (AVI, MKV, MP4) в браузере через FFmpeg.
+     */
+    public function streamLibraryVideo(Request $request): void
+    {
+        $token = (string) $request->query('token', '');
+        if ($token === '' || \App\Core\Middleware\AuthMiddleware::validateToken($token) === null) {
+            Response::unauthorized('Invalid token');
+            return;
+        }
+
+        $filePath = $this->resolveSafeLibraryFile((string) $request->query('path', ''));
+        if ($filePath === null) {
+            Response::error('File not found', 404);
+            return;
+        }
+
+        $startSec = max(0, (float) $request->query('start', 0));
+        $ffmpegBin = getenv('FFMPEG_PATH') ?: 'ffmpeg';
+
+        while (ob_get_level() > 0) {
+            ob_end_clean();
+        }
+        @set_time_limit(0);
+
+        header('Content-Type: video/mp4');
+        header('Cache-Control: no-cache, no-store, must-revalidate');
+
+        $cmd = [
+            $ffmpegBin,
+            '-ss', (string) $startSec,
+            '-i', $filePath,
+            '-c:v', 'libx264',
+            '-preset', 'ultrafast',
+            '-crf', '28',
+            '-vf', 'scale=-2:480',
+            '-c:a', 'aac',
+            '-b:a', '96k',
+            '-f', 'mp4',
+            '-movflags', 'frag_keyframe+empty_moov+default_base_moof',
+            'pipe:1',
+        ];
+
+        $descriptors = [
+            0 => ['pipe', 'r'],
+            1 => ['pipe', 'w'],
+            2 => ['pipe', 'w'],
+        ];
+
+        $process = @proc_open($cmd, $descriptors, $pipes);
+        if (!is_resource($process)) {
+            exit;
+        }
+
+        fclose($pipes[0]);
+        fclose($pipes[2]);
+
+        while (!feof($pipes[1])) {
+            $chunk = fread($pipes[1], 65536);
+            if ($chunk === false || $chunk === '') {
+                break;
+            }
+            echo $chunk;
+            flush();
+            if (connection_aborted()) {
+                break;
+            }
+        }
+
+        fclose($pipes[1]);
+        @proc_terminate($process);
+        @proc_close($process);
+        exit;
+    }
+
+    private function resolveSafeLibraryFile(string $rawPath): ?string
+    {
+        $rootRaw = trim((string) (getenv('MOVIES_LIBRARY_PATH') ?: ''));
+        if ($rootRaw === '' || $rawPath === '') {
+            return null;
+        }
+        $rootReal = realpath($rootRaw);
+        $fileReal = realpath($rawPath);
+        if ($rootReal === false || $fileReal === false || !is_file($fileReal)) {
+            return null;
+        }
+        if (!str_starts_with($fileReal, $rootReal)) {
+            return null;
+        }
+        return $fileReal;
+    }
+
+
+    /**
+     * GET /api/v1/movies/library/probe?path=...
+     * Определить общую длительность видеофайла без риска 500 на кириллице.
+     */
+    public function probeLibraryVideo(Request $request): void
+    {
+        try {
+            $rawPath = (string) $request->query('path', '');
+            $filePath = $this->resolveSafeLibraryFile($rawPath);
+            if ($filePath === null) {
+                Response::success(['duration' => 0, 'error' => 'File not found']);
+                return;
+            }
+
+            $ffmpegBin = getenv('FFMPEG_PATH') ?: 'ffmpeg';
+            $durationSec = 0.0;
+
+            $descriptors = [
+                0 => ['pipe', 'r'],
+                1 => ['pipe', 'w'],
+                2 => ['pipe', 'w'],
+            ];
+
+            // Пробуем ffprobe
+            $ffprobeBin = preg_replace('/ffmpeg(\.exe)?$/i', 'ffprobe$1', $ffmpegBin);
+            if ($ffprobeBin && $ffprobeBin !== $ffmpegBin) {
+                $p = @proc_open(
+                    [
+                        $ffprobeBin,
+                        '-v', 'error',
+                        '-show_entries', 'format=duration',
+                        '-of', 'default=noprint_wrappers=1:nokey=1',
+                        $filePath,
+                    ],
+                    $descriptors,
+                    $pipes
+                );
+                if (is_resource($p)) {
+                    fclose($pipes[0]);
+                    fclose($pipes[2]);
+                    $out = trim((string) stream_get_contents($pipes[1]));
+                    fclose($pipes[1]);
+                    @proc_close($p);
+
+                    if (is_numeric($out) && (float) $out > 0) {
+                        $durationSec = (float) $out;
+                    }
+                }
+            }
+
+            // Фолбэк через ffmpeg -i
+            if ($durationSec <= 0) {
+                $process = @proc_open([$ffmpegBin, '-hide_banner', '-i', $filePath], $descriptors, $pipes);
+                if (is_resource($process)) {
+                    fclose($pipes[0]);
+                    fclose($pipes[1]);
+                    $stderr = (string) stream_get_contents($pipes[2]);
+                    fclose($pipes[2]);
+                    @proc_close($process);
+
+                    if (preg_match('/Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/i', $stderr, $m)) {
+                        $durationSec = (int) $m[1] * 3600 + (int) $m[2] * 60 + (float) $m[3];
+                    }
+                }
+            }
+
+            Response::success(['duration' => round($durationSec, 1)]);
+        } catch (\Throwable $e) {
+            Response::success(['duration' => 0, 'error' => $e->getMessage()]);
+        }
+    }
+
+
+
 
     /**
      * POST /api/v1/movies/{id}/upload/screenshot
@@ -347,6 +714,78 @@ class MoviesController
             'filename' => $result['filename'],
             'size'     => $result['size'],
             'mime'     => $result['mime'],
+        ]);
+    }
+    /**
+     * GET /api/v1/movies/library/browse?dir=...
+     * Обзор папок и видеофайлов внутри MOVIES_LIBRARY_PATH.
+     */
+    public function browseLibrary(Request $request): void
+    {
+        $rootRaw = trim((string) (getenv('MOVIES_LIBRARY_PATH') ?: ''));
+        if ($rootRaw === '') {
+            Response::error('Переменная MOVIES_LIBRARY_PATH не задана в .env', 422);
+            return;
+        }
+
+        $rootReal = realpath($rootRaw);
+        if ($rootReal === false || !is_dir($rootReal)) {
+            Response::error('Папка MOVIES_LIBRARY_PATH не найдена на сервере: ' . $rootRaw, 422);
+            return;
+        }
+
+        $relDir = trim((string) $request->query('dir', ''), "/\\ \t\n\r\0\x0B");
+        $relDir = str_replace(['/', '\\'], DIRECTORY_SEPARATOR, $relDir);
+
+        $targetPath = $relDir === ''
+            ? $rootReal
+            : realpath($rootReal . DIRECTORY_SEPARATOR . $relDir);
+
+        if ($targetPath === false || !is_dir($targetPath) || !str_starts_with($targetPath, $rootReal)) {
+            Response::error('Некорректный или недоступный путь к папке', 403);
+            return;
+        }
+
+        $currentRel = ltrim(str_replace($rootReal, '', $targetPath), '/\\');
+        $currentRelUnix = str_replace('\\', '/', $currentRel);
+
+        $folders = [];
+        $files = [];
+        $videoExts = ['mp4', 'mkv', 'avi', 'mov', 'wmv', 'webm', 'm4v', 'ts', 'mpg', 'mpeg'];
+
+        $entries = @scandir($targetPath) ?: [];
+        foreach ($entries as $entry) {
+            if ($entry === '.' || $entry === '..') {
+                continue;
+            }
+            $full = $targetPath . DIRECTORY_SEPARATOR . $entry;
+            if (is_dir($full)) {
+                $folders[] = [
+                    'name'     => $entry,
+                    'rel_path' => $currentRelUnix === '' ? $entry : $currentRelUnix . '/' . $entry,
+                ];
+            } elseif (is_file($full)) {
+                $ext = strtolower(pathinfo($entry, PATHINFO_EXTENSION));
+                if (in_array($ext, $videoExts, true)) {
+                    $sizeBytes = @filesize($full) ?: 0;
+                    $files[] = [
+                        'name'      => $entry,
+                        'full_path' => $full,
+                        'ext'       => $ext,
+                        'size_mb'   => round($sizeBytes / 1048576, 1),
+                    ];
+                }
+            }
+        }
+
+        usort($folders, fn($a, $b) => strnatcasecmp($a['name'], $b['name']));
+        usort($files, fn($a, $b) => strnatcasecmp($a['name'], $b['name']));
+
+        Response::success([
+            'root_path'   => $rootReal,
+            'current_dir' => $currentRelUnix,
+            'folders'     => $folders,
+            'files'       => $files,
         ]);
     }
 

@@ -1,159 +1,72 @@
-/**
- * Стили для печати (бланки квиза А6, билеты лото А5).
- */
-
 @media print {
-  /* Общие настройки страницы */
   @page {
     size: A4 portrait;
-    margin: 10mm;
+    margin: 8mm;
   }
 
-  body {
-    margin: 0;
-    padding: 0;
-    font-family: Arial, sans-serif;
-    background: white !important;
-    color: black !important;
-  }
-
-  /* Скрываем всё, кроме контента для печати */
   body * {
     visibility: hidden;
   }
 
-  .print-area,
-  .print-area * {
-    visibility: visible;
+  .print-quiz-blanks,
+  .print-quiz-blanks * {
+    visibility: visible !important;
   }
 
-  .print-area {
-    position: absolute;
+  .print-quiz-blanks {
+    position: fixed;
     left: 0;
     top: 0;
     width: 100%;
-  }
-
-  /* ============================================================
-     Бланки квиза (А6, 4 на А4)
-     ============================================================ */
-
-  .print-quiz-blanks {
-    display: grid;
+    display: grid !important;
     grid-template-columns: 1fr 1fr;
-    grid-template-rows: 1fr 1fr;
-    gap: 0;
-    width: 190mm;
-    height: 277mm;
+    gap: 6mm;
+    background: #fff;
+    color: #000;
   }
 
   .quiz-blank-card {
-    width: 95mm;
-    height: 138mm;
+    border: 1px dashed #666;
+    border-radius: 4mm;
     padding: 5mm;
-    border: 1px dashed #ccc;
-    page-break-inside: avoid;
+    height: 132mm;
     box-sizing: border-box;
-    overflow: hidden;
+    page-break-inside: avoid;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
   }
 
   .quiz-blank-card .team-name {
-    font-size: 14pt;
     font-weight: bold;
-    border-bottom: 2px solid #000;
-    padding-bottom: 3mm;
-    margin-bottom: 3mm;
-  }
-
-  .quiz-blank-card .round-section {
-    margin-bottom: 3mm;
+    font-size: 11pt;
+    border-bottom: 1px solid #000;
+    padding-bottom: 2mm;
+    margin-bottom: 2mm;
   }
 
   .quiz-blank-card .round-title {
-    font-size: 10pt;
     font-weight: bold;
-    text-decoration: underline;
+    font-size: 9.5pt;
+    margin-top: 2mm;
     margin-bottom: 1mm;
   }
 
   .quiz-blank-card .answer-line {
     display: flex;
-    align-items: baseline;
-    margin: 2mm 0;
-    font-size: 10pt;
+    align-items: flex-end;
+    font-size: 9pt;
+    margin-bottom: 1.5mm;
   }
 
   .quiz-blank-card .answer-line .number {
-    width: 8mm;
+    width: 6mm;
     font-weight: bold;
-    flex-shrink: 0;
   }
 
   .quiz-blank-card .answer-line .line {
     flex: 1;
-    border-bottom: 1px solid #999;
-    height: 6mm;
-  }
-
-  /* ============================================================
-     Билеты лото (А5, 2 на А4, сетка 6×5)
-     ============================================================ */
-
-  .print-lotto-cards {
-    display: flex;
-    flex-direction: column;
-    gap: 3mm;
-    width: 190mm;
-  }
-
-  .lotto-card {
-    width: 148mm;
-    height: 135mm;
-    padding: 5mm;
-    border: 2px solid #000;
-    page-break-inside: avoid;
-    box-sizing: border-box;
-    position: relative;
-  }
-
-  .lotto-card .card-header {
-    text-align: center;
-    font-size: 12pt;
-    font-weight: bold;
-    margin-bottom: 3mm;
-  }
-
-  .lotto-card .card-number {
-    position: absolute;
-    top: 3mm;
-    right: 5mm;
-    font-size: 8pt;
-    color: #666;
-  }
-
-  .lotto-card .grid {
-    display: grid;
-    grid-template-columns: repeat(6, 1fr);
-    grid-template-rows: repeat(5, 1fr);
-    gap: 1mm;
-    width: 100%;
-    height: 105mm;
-  }
-
-  .lotto-card .grid-cell {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    border: 1.5px solid #333;
-    font-size: 16pt;
-    font-weight: bold;
-    border-radius: 2mm;
-    background: #fff;
-    color: #000;
-  }
-
-  /* Линия отреза между билетами */
-  .lotto-card + .lotto-card {
-    border-top: 1px dashed #ccc;
+    border-bottom: 1px solid #888;
+    height: 4mm;
   }
 }

@@ -46,6 +46,7 @@ $router->get('/api/v1/settings', [SettingsController::class, 'index']);
 
 // Медиа: дефолтные файлы (публичные)
 $router->get('/api/v1/media/default-video', [MediaController::class, 'defaultVideo']);
+$router->get('/api/v1/movies/library/stream', [MoviesController::class, 'streamLibraryVideo']);
 $router->get('/api/v1/media/default-bg', [MediaController::class, 'defaultBg']);
 
 // Игровые сессии: публичный GET по ключу (для экрана проектора)
@@ -112,12 +113,19 @@ $router->group('/api/v1', function (Router $router) {
 
     // ---------- Фильмы ----------
     $router->get('/movies', [MoviesController::class, 'index']);
+	$router->get('/movies/library/browse', [MoviesController::class, 'browseLibrary']);
+	$router->get('/movies/library/probe', [MoviesController::class, 'probeLibraryVideo']);
     $router->get('/movies/{id}', [MoviesController::class, 'show']);
     $router->post('/movies', [MoviesController::class, 'store']);
     $router->put('/movies/{id}', [MoviesController::class, 'update']);
     $router->delete('/movies/{id}', [MoviesController::class, 'destroy']);
     $router->post('/movies/{id}/upload/video', [MoviesController::class, 'uploadVideo']);
+    $router->delete('/movies/{id}/video', [MoviesController::class, 'deleteVideo']);
+    $router->post('/movies/{id}/cut-video', [MoviesController::class, 'cutVideoServer']);
+    $router->get('/movies/{id}/cut-status', [MoviesController::class, 'cutVideoStatus']);
+
     $router->post('/movies/{id}/upload/screenshot', [MoviesController::class, 'uploadScreenshot']);
+
 
     // ---------- Вопросы квиза ----------
     $router->get('/quiz-questions', [QuizController::class, 'listQuestions']);
@@ -125,6 +133,12 @@ $router->group('/api/v1', function (Router $router) {
     $router->post('/quiz-questions/movie', [QuizController::class, 'createMovieQuestion']);
     $router->put('/quiz-questions/{id}', [QuizController::class, 'updateQuestion']);
     $router->delete('/quiz-questions/{id}', [QuizController::class, 'deleteQuestion']);
+	$router->post('/quiz-questions/{id}/upload-media', [QuizController::class, 'uploadQuestionMedia']);
+    $router->delete('/quiz-questions/{id}/media', [QuizController::class, 'deleteQuestionMedia']);
+
+    $router->post('/quiz-sessions/{id}/upload-bg', [QuizController::class, 'uploadBackground']);
+    $router->post('/quiz-sessions/{id}/upload-victory', [QuizController::class, 'uploadVictoryMedia']);
+
 
     // ---------- Сессии квиза ----------
     $router->get('/quiz-sessions', [QuizController::class, 'listSessions']);
@@ -134,6 +148,9 @@ $router->group('/api/v1', function (Router $router) {
     $router->delete('/quiz-sessions/{id}', [QuizController::class, 'deleteSession']);
     $router->post('/quiz-sessions/{id}/auto-generate', [QuizController::class, 'autoGenerate']);
     $router->get('/quiz-sessions/{id}/print-blanks', [QuizController::class, 'printBlanks']);
+    $router->post('/quiz-session-rounds/{id}/questions', [QuizController::class, 'addRoundQuestion']);
+    $router->delete('/quiz-session-questions/{id}', [QuizController::class, 'deleteRoundQuestion']);
+
 
     // ---------- Лото ----------
     $router->get('/lotto-sessions', [LottoController::class, 'index']);

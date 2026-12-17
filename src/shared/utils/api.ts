@@ -59,15 +59,16 @@ async function request<T>(
   options: RequestInit = {}
 ): Promise<ApiResponse<T>> {
   const url = `${API_BASE}${endpoint}`;
-  
+
   const headers: Record<string, string> = {
-    ...(options.headers as Record<string, string> || {}),
+    ...((options.headers as Record<string, string>) || {}),
   };
 
   // Добавляем Authorization, если есть токен
   const token = getToken();
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
+    headers['X-Auth-Token'] = token;
   }
 
   // Если тело не FormData, добавляем Content-Type
@@ -83,17 +84,40 @@ async function request<T>(
   // Обработка 401 — токен истёк
   if (response.status === 401) {
     removeToken();
-    // Редирект на страницу логина, если мы в админке
-    if (window.location.pathname.startsWith('/admin') && 
-        !window.location.pathname.includes('/login')) {
+    if (
+      window.location.pathname.startsWith('/admin') &&
+      !window.location.pathname.includes('/login')
+    ) {
       window.location.href = '/admin/login';
     }
   }
 
+  // Обработка пустого ответа (204 No Content)
+  if (response.status === 204) {
+    return {
+      success: true,
+      data: null as T,
+    };
+  }
+
   // Парсим JSON
+  const rawText = await response.text();
+  if (!rawText.trim()) {
+    if (response.ok) {
+      return {
+        success: true,
+        data: null as T,
+      };
+    }
+    throw {
+      message: `HTTP ${response.status}`,
+      status: response.status,
+    } as ApiError;
+  }
+
   let data: ApiResponse<T>;
   try {
-    data = await response.json();
+    data = JSON.parse(rawText);
   } catch {
     throw {
       message: 'Invalid JSON response from server',
@@ -112,7 +136,6 @@ async function request<T>(
 
   return data;
 }
-
 // ============================================================
 // Методы
 // ============================================================
@@ -121,9 +144,12 @@ export const api = {
   /**
    * GET запрос
    */
-  async get<T>(endpoint: string, params?: Record<string, string | number | boolean | null | undefined>): Promise<ApiResponse<T>> {
+  async get<T>(
+    endpoint: string,
+    params?: Record<string, string | number | boolean | null | undefined>
+  ): Promise<ApiResponse<T>> {
     let url = endpoint;
-    
+
     if (params) {
       const searchParams = new URLSearchParams();
       Object.entries(params).forEach(([key, value]) => {
@@ -136,7 +162,7 @@ export const api = {
         url += `?${qs}`;
       }
     }
-    
+
     return request<T>(url, { method: 'GET' });
   },
 
@@ -178,7 +204,7 @@ export const api = {
   ): Promise<ApiResponse<T>> {
     const formData = new FormData();
     formData.append(fieldName, file);
-    
+
     if (extraFields) {
       Object.entries(extraFields).forEach(([key, value]) => {
         formData.append(key, value);
@@ -188,7 +214,6 @@ export const api = {
     return request<T>(endpoint, {
       method: 'POST',
       body: formData,
-      // Не устанавливаем Content-Type — браузер добавит boundary автоматически
     });
   },
 
@@ -201,7 +226,7 @@ export const api = {
     fieldName: string = 'files'
   ): Promise<ApiResponse<T>> {
     const formData = new FormData();
-    files.forEach(file => {
+    files.forEach((file) => {
       formData.append(`${fieldName}[]`, file);
     });
 
