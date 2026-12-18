@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { api } from '../../shared/utils/api';
+import { useAuth } from '../hooks/useAuth';
 
 interface Theme {
   id: number;
@@ -28,6 +29,8 @@ interface QuizQuestion {
 }
 export default function MusicTrackEditPage() {
   const { id } = useParams<{ id: string }>();
+  const { isHost } = useAuth();
+  const [canEdit, setCanEdit] = useState(true);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
@@ -86,6 +89,7 @@ export default function MusicTrackEditPage() {
         api.get<any>('/themes'),
       ]);
       const t = trackRes.data;
+      setCanEdit(t.can_edit === undefined ? true : Boolean(t.can_edit));
       setArtist(t.artist || '');
       setTitle(t.title || '');
       setAlbum(t.album || '');
@@ -133,6 +137,10 @@ export default function MusicTrackEditPage() {
   const handleUploadMp3 = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (isHost && file.size > 2 * 1024 * 1024) {
+      alert('Для ведущего максимальный размер аудиофайла — 2 МБ');
+      return;
+    }
     setUploadingMp3(true);
     try {
       const res = await api.upload<any>(`/music-tracks/${id}/upload/track`, file);
@@ -307,6 +315,11 @@ export default function MusicTrackEditPage() {
         <h1 className="text-2xl font-bold text-gray-900 mt-1">
           {artist} — {title}
         </h1>
+		 {!canEdit && (
+			<div className="p-3 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 text-sm">
+				🔒 Этот трек находится в общем пуле и открыт в режиме только для просмотра. Вы можете использовать его при сборке своих квизов.
+			</div>
+		 )}
       </div>
 
       {/* 1. Метаданные и тематики */}
@@ -376,35 +389,44 @@ export default function MusicTrackEditPage() {
           </div>
         </div>
 
-        <div className="pt-2">
-          <button type="submit" disabled={saving} className="btn-primary">
-            {saving ? 'Сохранение...' : 'Сохранить информацию'}
-          </button>
-        </div>
+        {canEdit && (
+          <div className="pt-2">
+            <button type="submit" disabled={saving} className="btn-primary">
+              {saving ? 'Сохранение...' : 'Сохранить информацию'}
+            </button>
+          </div>
+        )}
       </form>
 
       {/* 2. Аудиофайл */}
       <div className="card p-6 space-y-4">
-        <h2 className="text-lg font-semibold">2. Аудиофайл трека (.mp3)</h2>
-        {fullTrackPath && (
+        <h2 className="text-lg font-semibold">
+          2. Аудиофайл трека (.mp3){isHost ? ' — не более 2 МБ' : ''}
+        </h2>
+        {fullTrackPath ? (
           <div className="p-3 bg-gray-50 rounded-lg border space-y-2">
             <div className="text-xs text-gray-500">Текущий файл: {fullTrackPath}</div>
             <audio controls src={fullTrackPath} className="w-full" />
           </div>
+        ) : (
+          <div className="text-xs text-gray-400">Аудиофайл пока не загружен</div>
         )}
-        <div>
-          <label className="btn-secondary cursor-pointer inline-block">
-            {uploadingMp3 ? 'Загрузка...' : fullTrackPath ? 'Заменить MP3' : 'Загрузить MP3'}
-            <input
-              type="file"
-              accept=".mp3,audio/mpeg"
-              className="hidden"
-              onChange={handleUploadMp3}
-              disabled={uploadingMp3}
-            />
-          </label>
-        </div>
+        {canEdit && (
+          <div>
+            <label className="btn-secondary cursor-pointer inline-block">
+              {uploadingMp3 ? 'Загрузка...' : fullTrackPath ? 'Заменить MP3' : 'Загрузить MP3'}
+              <input
+                type="file"
+                accept=".mp3,audio/mpeg"
+                className="hidden"
+                onChange={handleUploadMp3}
+                disabled={uploadingMp3}
+              />
+            </label>
+          </div>
+        )}
       </div>
+
 
       {/* 3. Вопросы для Квиза */}
       <div className="card p-6 space-y-4">
@@ -523,31 +545,39 @@ export default function MusicTrackEditPage() {
                       )}
                     </div>
 
-                    <div className="flex md:flex-col gap-2 self-start shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => startEditQuestion(q)}
-                        className="btn-secondary btn-sm"
-                      >
-                        Редактировать
-                      </button>
-                      <label className="btn-secondary btn-sm cursor-pointer text-center">
-                        {uploadingQMediaId === q.id ? 'Загрузка...' : q.media_path ? 'Заменить медиа' : '+ Картинка/Видео'}
-                        <input
-                          type="file"
-                          accept="image/*,video/mp4,video/webm"
-                          className="hidden"
-                          disabled={uploadingQMediaId === q.id}
-                          onChange={(e) => {
-                            const f = e.target.files?.[0];
-                            if (f) handleUploadExistingQMedia(q.id, f);
-                          }}
-                        />
-                      </label>
-                      <button onClick={() => handleDeleteQuestion(q.id)} className="btn-danger btn-sm">
-                        Удалить
-                      </button>
-                    </div>
+                    {canEdit && (
+                      <div className="flex md:flex-col gap-2 self-start shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => startEditQuestion(q)}
+                          className="btn-secondary btn-sm"
+                        >
+                          Редактировать
+                        </button>
+                        <label className="btn-secondary btn-sm cursor-pointer text-center">
+                          {uploadingQMediaId === q.id
+                            ? 'Загрузка...'
+                            : q.media_path
+                            ? 'Заменить медиа'
+                            : isHost
+                            ? '+ Картинка'
+                            : '+ Картинка/Видео'}
+                          <input
+                            type="file"
+                            accept={isHost ? 'image/*' : 'image/*,video/mp4,video/webm'}
+                            className="hidden"
+                            disabled={uploadingQMediaId === q.id}
+                            onChange={(e) => {
+                              const f = e.target.files?.[0];
+                              if (f) handleUploadExistingQMedia(q.id, f);
+                            }}
+                          />
+                        </label>
+                        <button onClick={() => handleDeleteQuestion(q.id)} className="btn-danger btn-sm">
+                          Удалить
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -555,142 +585,145 @@ export default function MusicTrackEditPage() {
           </div>
         )}
 
-
-        <form onSubmit={handleAddQuestion} className="border-t pt-4 space-y-3">
-          <h3 className="font-medium text-gray-800">Добавить вопрос к этому треку</h3>
-          <div>
-            <label className="label">Текст вопроса *</label>
-            <textarea
-              className="textarea"
-              rows={2}
-              placeholder="Например: Угадайте песню по ребусу на экране"
-              value={qText}
-              onChange={(e) => setQText(e.target.value)}
-              required
-            />
-          </div>
-          <div>
-            <label className="label">Тип вопроса</label>
-            <select
-              className="select"
-              value={qType}
-              onChange={(e) => {
-                const nextType = e.target.value as any;
-                setQType(nextType);
-                if (nextType === 'single_choice') {
-                  setQOptions((prev) => prev.map((o, i) => ({ ...o, is_correct: i === 0 })));
-                }
-              }}
-            >
-              <option value="text">Текстовый ответ (пишут на бланке)</option>
-              <option value="single_choice">Тест: выбор ОДНОГО варианта (A, B, C, D)</option>
-              <option value="multiple_choice">Тест: выбор НЕСКОЛЬКИХ вариантов</option>
-            </select>
-          </div>
-
-          {qType !== 'text' && (
-            <div className="p-3 bg-blue-50/60 border border-blue-200 rounded-lg space-y-2">
-              <div className="text-xs font-semibold text-blue-800">
-                Варианты ответа (отметьте правильный{qType === 'multiple_choice' ? 'е' : ''}):
-              </div>
-              {qOptions.map((opt, idx) => (
-                <div key={idx} className="flex items-center gap-2">
-                  <input
-                    type={qType === 'single_choice' ? 'radio' : 'checkbox'}
-                    name="correct_option"
-                    checked={opt.is_correct}
-                    onChange={() => handleOptionCorrectToggle(idx)}
-                    className="w-4 h-4 text-green-600 cursor-pointer"
-                  />
-                  <span className="font-bold text-sm w-5">{letters[idx]})</span>
-                  <input
-                    type="text"
-                    className="input py-1.5 text-sm bg-white"
-                    placeholder={`Вариант ${letters[idx]}`}
-                    value={opt.text}
-                    onChange={(e) => handleOptionChange(idx, e.target.value)}
-                  />
-                </div>
-              ))}
-            </div>
-          )}
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        {canEdit && (
+          <form onSubmit={handleAddQuestion} className="border-t pt-4 space-y-3">
+            <h3 className="font-medium text-gray-800">Добавить вопрос к этому треку</h3>
             <div>
-              <label className="label">Правильный ответ *</label>
-              <input
-                type="text"
-                className="input"
-                placeholder="Кино — Группа крови"
-                value={qAnswer}
-                onChange={(e) => setQAnswer(e.target.value)}
+              <label className="label">Текст вопроса *</label>
+              <textarea
+                className="textarea"
+                rows={2}
+                placeholder="Например: Угадайте песню по ребусу на экране"
+                value={qText}
+                onChange={(e) => setQText(e.target.value)}
                 required
               />
             </div>
             <div>
-              <label className="label">Старт фрагмента (сек)</label>
-              <input
-                type="number"
-                step="0.5"
-                min="0"
-                className="input"
-                placeholder="0"
-                value={qStart}
-                onChange={(e) => setQStart(e.target.value)}
-              />
+              <label className="label">Тип вопроса</label>
+              <select
+                className="select"
+                value={qType}
+                onChange={(e) => {
+                  const nextType = e.target.value as any;
+                  setQType(nextType);
+                  if (nextType === 'single_choice') {
+                    setQOptions((prev) => prev.map((o, i) => ({ ...o, is_correct: i === 0 })));
+                  }
+                }}
+              >
+                <option value="text">Текстовый ответ (пишут на бланке)</option>
+                <option value="single_choice">Тест: выбор ОДНОГО варианта (A, B, C, D)</option>
+                <option value="multiple_choice">Тест: выбор НЕСКОЛЬКИХ вариантов</option>
+              </select>
             </div>
+
+            {qType !== 'text' && (
+              <div className="p-3 bg-blue-50/60 border border-blue-200 rounded-lg space-y-2">
+                <div className="text-xs font-semibold text-blue-800">
+                  Варианты ответа (отметьте правильный{qType === 'multiple_choice' ? 'е' : ''}):
+                </div>
+                {qOptions.map((opt, idx) => (
+                  <div key={idx} className="flex items-center gap-2">
+                    <input
+                      type={qType === 'single_choice' ? 'radio' : 'checkbox'}
+                      name="correct_option"
+                      checked={opt.is_correct}
+                      onChange={() => handleOptionCorrectToggle(idx)}
+                      className="w-4 h-4 text-green-600 cursor-pointer"
+                    />
+                    <span className="font-bold text-sm w-5">{letters[idx]})</span>
+                    <input
+                      type="text"
+                      className="input py-1.5 text-sm bg-white"
+                      placeholder={`Вариант ${letters[idx]}`}
+                      value={opt.text}
+                      onChange={(e) => handleOptionChange(idx, e.target.value)}
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div>
+                <label className="label">Правильный ответ *</label>
+                <input
+                  type="text"
+                  className="input"
+                  placeholder="Кино — Группа крови"
+                  value={qAnswer}
+                  onChange={(e) => setQAnswer(e.target.value)}
+                  required
+                />
+              </div>
+              <div>
+                <label className="label">Старт фрагмента (сек)</label>
+                <input
+                  type="number"
+                  step="0.5"
+                  min="0"
+                  className="input"
+                  placeholder="0"
+                  value={qStart}
+                  onChange={(e) => setQStart(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="label">Конец фрагмента (сек)</label>
+                <input
+                  type="number"
+                  step="0.5"
+                  min="0"
+                  className="input"
+                  placeholder="30"
+                  value={qEnd}
+                  onChange={(e) => setQEnd(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-center pt-1">
+              <div>
+                <label className="label">
+                  {isHost ? 'Картинка / ребус к вопросу (видео недоступно)' : 'Картинка (ребус) или видео к вопросу'}
+                </label>
+                <input
+                  type="file"
+                  accept={isHost ? 'image/*' : 'image/*,video/mp4,video/webm'}
+                  className="input text-sm"
+                  onChange={(e) => setQMediaFile(e.target.files?.[0] || null)}
+                />
+              </div>
+              <label className="flex items-center gap-2 cursor-pointer pt-5">
+                <input
+                  type="checkbox"
+                  className="w-4 h-4 rounded text-blue-600"
+                  checked={qAutoPlay}
+                  onChange={(e) => setQAutoPlay(e.target.checked)}
+                />
+                <span className="text-sm font-medium text-gray-800">
+                  Воспроизводить трек автоматически на вопросе
+                </span>
+              </label>
+            </div>
+
             <div>
-              <label className="label">Конец фрагмента (сек)</label>
+              <label className="label">Комментарий для ведущего (необязательно)</label>
               <input
-                type="number"
-                step="0.5"
-                min="0"
+                type="text"
                 className="input"
-                placeholder="30"
-                value={qEnd}
-                onChange={(e) => setQEnd(e.target.value)}
+                placeholder="Интересный факт о песне"
+                value={qComment}
+                onChange={(e) => setQComment(e.target.value)}
               />
             </div>
-          </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-center pt-1">
-            <div>
-              <label className="label">Картинка (ребус) или видео к вопросу</label>
-              <input
-                type="file"
-                accept="image/*,video/mp4,video/webm"
-                className="input text-sm"
-                onChange={(e) => setQMediaFile(e.target.files?.[0] || null)}
-              />
-            </div>
-            <label className="flex items-center gap-2 cursor-pointer pt-5">
-              <input
-                type="checkbox"
-                className="w-4 h-4 rounded text-blue-600"
-                checked={qAutoPlay}
-                onChange={(e) => setQAutoPlay(e.target.checked)}
-              />
-              <span className="text-sm font-medium text-gray-800">
-                Воспроизводить трек автоматически на вопросе
-              </span>
-            </label>
-          </div>
-
-          <div>
-            <label className="label">Комментарий для ведущего (необязательно)</label>
-            <input
-              type="text"
-              className="input"
-              placeholder="Интересный факт о песне"
-              value={qComment}
-              onChange={(e) => setQComment(e.target.value)}
-            />
-          </div>
-
-          <button type="submit" disabled={addingQ} className="btn-primary">
-            {addingQ ? 'Добавление...' : '+ Добавить вопрос'}
-          </button>
-        </form>
+            <button type="submit" disabled={addingQ} className="btn-primary">
+              {addingQ ? 'Добавление...' : '+ Добавить вопрос'}
+            </button>
+          </form>
+        )}
       </div>
     </div>
   );

@@ -13,7 +13,28 @@ use App\Core\Database;
 
 class QuizController
 {
-    // ============================================================
+    /**Вспомогательный метод проверки роли**/
+    private function getAuthContext(Request $request): array
+    {
+        $auth = $request->getAttribute('auth_user') ?? [];
+        return [
+            'role'    => $auth['role'] ?? 'admin',
+            'user_id' => (int) ($auth['user_id'] ?? 0),
+        ];
+    }
+
+    private function canModifyParentMedia(array $auth, array $parent): bool
+    {
+        if ($auth['role'] === 'admin') {
+            return true;
+        }
+        return (int) ($parent['created_by_user_id'] ?? 0) === $auth['user_id']
+            && (int) ($parent['is_public'] ?? 1) === 0;
+    }
+
+
+	
+	// ============================================================
     // ВОПРОСЫ КВИЗА
     // ============================================================
 
@@ -24,6 +45,7 @@ class QuizController
     public function listQuestions(Request $request): void
     {
         $db = Database::getInstance();
+        $auth = $this->getAuthContext($request);
 
         $type = $request->query('type'); // music | movie
         $trackId = $request->query('track_id');
@@ -39,6 +61,11 @@ class QuizController
                     JOIN music_tracks mt ON q.music_track_id = mt.id';
             $params = [];
             $where = [];
+
+            if ($auth['role'] === 'host') {
+				$where[] = '(mt.is_public = 1 OR mt.created_by_user_id = :owner_id)';
+				$params[':owner_id'] = $auth['user_id'];
+            }
 
             if ($trackId !== null) {
                 $where[] = 'q.music_track_id = :track_id';
@@ -73,7 +100,10 @@ class QuizController
                     JOIN movies m ON q.movie_id = m.id';
             $params = [];
             $where = [];
-
+			if ($auth['role'] === 'host') {
+				$where[] = '(m.is_public = 1 OR m.created_by_user_id = :owner_id)';
+				$params[':owner_id'] = $auth['user_id'];
+			}
             if ($movieId !== null) {
                 $where[] = 'q.movie_id = :movie_id';
                 $params[':movie_id'] = (int) $movieId;
@@ -110,16 +140,20 @@ class QuizController
     public function createMusicQuestion(Request $request): void
     {
         $db = Database::getInstance();
-
+		
         $trackId = (int) $request->input('music_track_id', 0);
         if ($trackId <= 0) {
             Response::error('music_track_id is required', 422);
             return;
         }
 
-        $track = $db->fetch('SELECT id FROM music_tracks WHERE id = :id', [':id' => $trackId]);
+        $track = $db->fetch('SELECT id, created_by_user_id, is_public FROM music_tracks WHERE id = :id', [':id' => $trackId]);
         if (!$track) {
             Response::notFound('Music track not found');
+            return;
+        }
+        if (!$this->canModifyParentMedia($this->getAuthContext($request), $track)) {
+            Response::error('Вы можете добавлять вопросы только к своим личным трекам', 403);
             return;
         }
 
@@ -183,12 +217,15 @@ class QuizController
             return;
         }
 
-        $movie = $db->fetch('SELECT id FROM movies WHERE id = :id', [':id' => $movieId]);
+        $movie = $db->fetch('SELECT id, created_by_user_id, is_public FROM movies WHERE id = :id', [':id' => $movieId]);
         if (!$movie) {
             Response::notFound('Movie not found');
             return;
         }
-
+        if (!$this->canModifyParentMedia($this->getAuthContext($request), $movie)) {
+            Response::error('Вы можете добавлять вопросы только к своим личным фильмам', 403);
+            return;
+        }
         $questionText = trim((string) $request->input('question_text', ''));
         $answerText = trim((string) $request->input('answer_text', ''));
 
@@ -274,6 +311,19 @@ class QuizController
         $params = [':id' => $id];
 
         $fields = ['question_text', 'answer_text', 'answer_type', 'timecode_start', 'timecode_end', 'host_comment', 'difficulty', 'sort_order'];
+        $auth = $this->getAuthContext($request);
+
+        if ($auth['role'] === 'host') {
+            $parent = $table === 'movie_questions'
+                ? $db->fetch('SELECT created_by_user_id, is_public FROM movies WHERE id = :pid', [':pid' => $question['movie_id']])
+                : $db->fetch('SELECT created_by_user_id, is_public FROM music_tracks WHERE id = :pid', [':pid' => $question['music_track_id']]);
+
+            if (!$parent || !$this->canModifyParentMedia($auth, $parent)) {
+                Response::error('Вы можете изменять только вопросы к своим личным материалам', 403);
+                return;
+            }
+        }
+
         if ($table === 'music_track_questions') {
             $fields[] = 'auto_play_track';
         }
@@ -303,6 +353,7 @@ class QuizController
             $updates[] = 'answer_options = :answer_options';
             $params[':answer_options'] = json_encode($answerOptions, JSON_UNESCAPED_UNICODE);
         }
+		
 
         if (!empty($updates)) {
             $sql = "UPDATE {$table} SET " . implode(', ', $updates) . ' WHERE id = :id';
@@ -323,23 +374,45 @@ class QuizController
     {
         $db = Database::getInstance();
         $reqType = $request->query('type');
+        $auth = $this->getAuthContext($request);
 
         if ($reqType === 'movie') {
-            $deleted = $db->execute('DELETE FROM movie_questions WHERE id = :id', [':id' => $id]);
+            $question = $db->fetch('SELECT * FROM movie_questions WHERE id = :id', [':id' => $id]);
+            $table = 'movie_questions';
         } elseif ($reqType === 'music') {
-            $deleted = $db->execute('DELETE FROM music_track_questions WHERE id = :id', [':id' => $id]);
+            $question = $db->fetch('SELECT * FROM music_track_questions WHERE id = :id', [':id' => $id]);
+            $table = 'music_track_questions';
         } else {
-            $deleted = $db->execute('DELETE FROM music_track_questions WHERE id = :id', [':id' => $id]);
-            if ($deleted === 0) {
-                $deleted = $db->execute('DELETE FROM movie_questions WHERE id = :id', [':id' => $id]);
+            $question = $db->fetch('SELECT * FROM music_track_questions WHERE id = :id', [':id' => $id]);
+            $table = 'music_track_questions';
+            if (!$question) {
+                $question = $db->fetch('SELECT * FROM movie_questions WHERE id = :id', [':id' => $id]);
+                $table = 'movie_questions';
             }
         }
 
-        if ($deleted === 0) {
+        if (!$question) {
             Response::notFound('Question not found');
             return;
         }
 
+        if ($auth['role'] === 'host') {
+            $parent = $table === 'movie_questions'
+                ? $db->fetch('SELECT created_by_user_id, is_public FROM movies WHERE id = :pid', [':pid' => $question['movie_id']])
+                : $db->fetch('SELECT created_by_user_id, is_public FROM music_tracks WHERE id = :pid', [':pid' => $question['music_track_id']]);
+
+            if (!$parent || !$this->canModifyParentMedia($auth, $parent)) {
+                Response::error('Вы можете удалять только вопросы к своим личным материалам', 403);
+                return;
+            }
+        }
+
+        if (!empty($question['media_path'])) {
+            $uploader = new \App\Core\FileUploader();
+            $uploader->delete($question['media_path']);
+        }
+
+        $db->execute("DELETE FROM {$table} WHERE id = :id", [':id' => $id]);
         Response::noContent();
     }
 
@@ -350,41 +423,40 @@ class QuizController
 
     /**
      * GET /api/v1/quiz-sessions
-     * Список сессий квиза.
+     * Список пакетов квизов (ведущий видит общий пул и свои пакеты).
      */
     public function listSessions(Request $request): void
     {
         $db = Database::getInstance();
+        $auth = $this->getAuthContext($request);
+
+        $where = [];
+        $params = [];
 
         $type = $request->query('type');
-        $status = $request->query('status');
-
-        $sql = 'SELECT * FROM quiz_sessions';
-        $params = [];
-        $where = [];
-
-        if ($type !== null) {
+        if ($type !== null && $type !== '') {
             $where[] = 'type = :type';
             $params[':type'] = $type;
         }
-        if ($status !== null) {
-            $where[] = 'status = :status';
-            $params[':status'] = $status;
+
+        if ($auth['role'] === 'host') {
+            $where[] = '(is_public = 1 OR created_by_user_id = :owner_id)';
+            $params[':owner_id'] = $auth['user_id'];
         }
 
-        if (!empty($where)) {
-            $sql .= ' WHERE ' . implode(' AND ', $where);
-        }
-        $sql .= ' ORDER BY created_at DESC';
+        $whereSql = !empty($where) ? 'WHERE ' . implode(' AND ', $where) : '';
+        $sessions = $db->fetchAll(
+            "SELECT * FROM quiz_sessions {$whereSql} ORDER BY created_at DESC",
+            $params
+        );
 
-        $sessions = $db->fetchAll($sql, $params);
-
-        foreach ($sessions as &$session) {
-            $session['config'] = json_decode($session['config'], true);
+        foreach ($sessions as &$s) {
+            $s['config'] = $s['config'] ? json_decode($s['config'], true) : [];
         }
 
         Response::success($sessions);
     }
+
 
     /**
      * GET /api/v1/quiz-sessions/{id}
@@ -408,6 +480,8 @@ class QuizController
             [':id' => $id]
         );
 
+        $sessionType = ($session['type'] ?? 'music') === 'movie' ? 'movie' : 'music';
+
         // Для каждого раунда загружаем вопросы
         foreach ($rounds as &$round) {
             $questions = $db->fetchAll(
@@ -415,9 +489,11 @@ class QuizController
                 [':id' => $round['id']]
             );
 
-            // Загружаем детали каждого вопроса
+            // Загружаем детали каждого вопроса строго по типу сессии
             foreach ($questions as &$q) {
-                if ($q['question_type'] === 'music') {
+                $q['question_type'] = $sessionType;
+
+                if ($sessionType === 'music') {
                     $details = $db->fetch(
                         'SELECT q.*, mt.title, mt.artist, mt.full_track_path 
                          FROM music_track_questions q 
@@ -427,57 +503,65 @@ class QuizController
                     );
                 } else {
                     $details = $db->fetch(
-                        'SELECT q.*, m.title, m.director, m.video_clip_path 
+                        'SELECT q.*, m.title, m.director, m.release_year, m.video_clip_path, m.screenshot_path as movie_screenshot_path 
                          FROM movie_questions q 
                          JOIN movies m ON q.movie_id = m.id 
                          WHERE q.id = :id',
                         [':id' => $q['source_question_id']]
                     );
                 }
+
                 $q['details'] = $details;
-                if ($q['details'] && $q['details']['answer_options']) {
+                if ($q['details'] && !empty($q['details']['answer_options'])) {
                     $q['details']['answer_options'] = json_decode($q['details']['answer_options'], true);
                 }
             }
+            unset($q);
             $round['questions'] = $questions;
         }
-        $session['rounds'] = $rounds;
+        unset($round);
+		
+		$session['rounds'] = $rounds;
 
         Response::success($session);
     }
 
     /**
      * POST /api/v1/quiz-sessions
-     * Создать сессию квиза.
+     * Создать пакет квиза (для ведущего помечается как личный is_public = 0).
      */
     public function createSession(Request $request): void
     {
         $db = Database::getInstance();
+        $auth = $this->getAuthContext($request);
 
         $name = trim((string) $request->input('name', ''));
-        $type = $request->input('type');
+        $type = $request->input('type', 'music') === 'movie' ? 'movie' : 'music';
         $config = $request->input('config', []);
 
-        if (empty($name)) {
-            Response::error('Session name is required', 422);
-            return;
-        }
-        if (!in_array($type, ['music', 'movie'], true)) {
-            Response::error('type must be "music" or "movie"', 422);
+        if ($name === '') {
+            Response::error('name is required', 422);
             return;
         }
 
+        $createdBy = $auth['role'] === 'host' ? $auth['user_id'] : null;
+        $isPublic = $auth['role'] === 'host' ? 0 : 1;
+
         $id = $db->insert(
-            'INSERT INTO quiz_sessions (name, type, config) VALUES (:name, :type, :config)',
+            'INSERT INTO quiz_sessions (created_by_user_id, is_public, name, type, config, status) 
+             VALUES (:created_by, :is_public, :name, :type, :config, :status)',
             [
-                ':name'   => $name,
-                ':type'   => $type,
-                ':config' => json_encode($config, JSON_UNESCAPED_UNICODE),
+                ':created_by' => $createdBy,
+                ':is_public'  => $isPublic,
+                ':name'       => $name,
+                ':type'       => $type,
+                ':config'     => json_encode(is_array($config) ? $config : [], JSON_UNESCAPED_UNICODE),
+                ':status'     => 'draft',
             ]
         );
 
         $session = $db->fetch('SELECT * FROM quiz_sessions WHERE id = :id', [':id' => $id]);
-        $session['config'] = json_decode($session['config'], true);
+        $session['config'] = $session['config'] ? json_decode($session['config'], true) : [];
 
         Response::created($session);
     }
@@ -551,13 +635,23 @@ class QuizController
      * POST /api/v1/quiz-sessions/{id}/auto-generate
      * Автогенерация сессии из тематик без дубликатов.
      */
+    /**
+     * POST /api/v1/quiz-sessions/{id}/auto-generate
+     * Автогенерация сессии из тематик без дубликатов и с учётом прав ведущего.
+     */
     public function autoGenerate(Request $request, int $id): void
     {
         $db = Database::getInstance();
+        $auth = $this->getAuthContext($request);
 
         $session = $db->fetch('SELECT * FROM quiz_sessions WHERE id = :id', [':id' => $id]);
         if (!$session) {
             Response::notFound('Quiz session not found');
+            return;
+        }
+
+        if ($auth['role'] === 'host' && (int) $session['created_by_user_id'] !== $auth['user_id']) {
+            Response::error('Вы можете редактировать только свои личные пакеты квизов', 403);
             return;
         }
 
@@ -570,7 +664,7 @@ class QuizController
             return;
         }
 
-        $type = $session['type'];
+        $type = $session['type'] === 'movie' ? 'movie' : 'music';
 
         // Удаляем старые раунды
         $db->execute('DELETE FROM quiz_session_rounds WHERE quiz_session_id = :id', [':id' => $id]);
@@ -598,13 +692,21 @@ class QuizController
                 $excludeSql = " AND q.id NOT IN ({$excludePlaceholders})";
                 $sqlParams = array_merge($sqlParams, $usedQuestionIds);
             }
+
+            $ownerSql = '';
+            if ($auth['role'] === 'host') {
+                $ownerSql = ' AND (owner_tbl.is_public = 1 OR owner_tbl.created_by_user_id = ?)';
+                $sqlParams[] = $auth['user_id'];
+            }
+
             $sqlParams[] = $questionsPerRound;
 
             if ($type === 'music') {
                 $questions = $db->fetchAll(
                     "SELECT DISTINCT q.id FROM music_track_questions q 
+                     JOIN music_tracks owner_tbl ON q.music_track_id = owner_tbl.id
                      JOIN music_track_themes mtt ON q.music_track_id = mtt.music_track_id 
-                     WHERE mtt.theme_id IN ({$themePlaceholders}){$excludeSql}
+                     WHERE mtt.theme_id IN ({$themePlaceholders}){$excludeSql}{$ownerSql}
                      ORDER BY RAND() 
                      LIMIT ?",
                     $sqlParams
@@ -612,8 +714,9 @@ class QuizController
             } else {
                 $questions = $db->fetchAll(
                     "SELECT DISTINCT q.id FROM movie_questions q 
+                     JOIN movies owner_tbl ON q.movie_id = owner_tbl.id
                      JOIN movie_themes mt ON q.movie_id = mt.movie_id 
-                     WHERE mt.theme_id IN ({$themePlaceholders}){$excludeSql}
+                     WHERE mt.theme_id IN ({$themePlaceholders}){$excludeSql}{$ownerSql}
                      ORDER BY RAND() 
                      LIMIT ?",
                     $sqlParams
@@ -641,6 +744,7 @@ class QuizController
         $db->execute("UPDATE quiz_sessions SET status = 'ready' WHERE id = :id", [':id' => $id]);
         $this->showSession($request, $id);
     }
+
 
     /**
      * POST /api/v1/quiz-session-rounds/{id}/questions
@@ -784,19 +888,33 @@ class QuizController
 
         Response::success($blanksData);
     }
-	    /**
+    /**
      * POST /api/v1/quiz-questions/{id}/upload-media
-     * Загрузка картинки (ребуса) или видео к вопросу квиза.
+     * Загрузка картинки (ребуса) или видео к вопросу квиза (?type=music|movie).
      */
     public function uploadQuestionMedia(Request $request, int|string $id): void
     {
         $id = (int) $id;
         $db = Database::getInstance();
+        $reqType = $request->query('type') ?? 'music';
+        $table = $reqType === 'movie' ? 'movie_questions' : 'music_track_questions';
 
-        $question = $db->fetch('SELECT * FROM music_track_questions WHERE id = :id', [':id' => $id]);
+        $question = $db->fetch("SELECT * FROM {$table} WHERE id = :id", [':id' => $id]);
         if (!$question) {
             Response::notFound('Question not found');
             return;
+        }
+
+        $auth = $this->getAuthContext($request);
+        if ($auth['role'] === 'host') {
+            $parent = $table === 'movie_questions'
+                ? $db->fetch('SELECT created_by_user_id, is_public FROM movies WHERE id = :pid', [':pid' => $question['movie_id']])
+                : $db->fetch('SELECT created_by_user_id, is_public FROM music_tracks WHERE id = :pid', [':pid' => $question['music_track_id']]);
+
+            if (!$parent || !$this->canModifyParentMedia($auth, $parent)) {
+                Response::error('Вы можете загружать медиа только к своим личным вопросам', 403);
+                return;
+            }
         }
 
         $file = $request->file('file');
@@ -808,6 +926,11 @@ class QuizController
         $ext = strtolower(pathinfo($file['name'], PATHINFO_EXTENSION));
         $isImage = in_array($ext, ['jpg', 'jpeg', 'png', 'webp', 'gif'], true);
         $isVideo = in_array($ext, ['mp4', 'webm'], true);
+
+        if ($auth['role'] === 'host' && $isVideo) {
+            Response::error('Ведущим запрещена загрузка видео к вопросам (разрешены только изображения)', 403);
+            return;
+        }
 
         if (!$isImage && !$isVideo) {
             Response::error('Allowed formats: jpg, png, webp, gif, mp4, webm', 422);
@@ -823,12 +946,12 @@ class QuizController
         $mediaType = $isImage ? 'image' : 'video';
         $allowedExt = $isImage ? ['jpg', 'jpeg', 'png', 'webp', 'gif'] : ['mp4', 'webm'];
         $uploadResult = $uploader->upload($file, $subDir, $allowedExt);
-        $savedPath = is_array($uploadResult) 
-            ? ($uploadResult['url'] ?? $uploadResult['relative_path'] ?? '') 
+        $savedPath = is_array($uploadResult)
+            ? ($uploadResult['url'] ?? $uploadResult['relative_path'] ?? '')
             : (string) $uploadResult;
 
         $db->execute(
-            'UPDATE music_track_questions SET media_type = :mtype, media_path = :mpath WHERE id = :id',
+            "UPDATE {$table} SET media_type = :mtype, media_path = :mpath WHERE id = :id",
             [
                 ':mtype' => $mediaType,
                 ':mpath' => $savedPath,
@@ -841,6 +964,7 @@ class QuizController
             'media_path' => $savedPath,
         ]);
     }
+
 	    /**
      * DELETE /api/v1/quiz-questions/{id}/media
      * Удалить прикреплённое медиа у вопроса (?type=music|movie).
@@ -947,6 +1071,19 @@ class QuizController
         }
 
         $file = $request->file('file');
+        $auth = $this->getAuthContext($request);
+        if ($auth['role'] === 'host') {
+            $ext = strtolower(pathinfo($file['name'] ?? '', PATHINFO_EXTENSION));
+            if (in_array($ext, ['mp4', 'webm'], true)) {
+                Response::error('Ведущим запрещена загрузка видеофайлов', 403);
+                return;
+            }
+            if (in_array($ext, ['mp3', 'wav', 'ogg'], true) && (int) ($file['size'] ?? 0) > 2 * 1024 * 1024) {
+                Response::error('Размер аудиофайла фанфар для ведущего не должен превышать 2 МБ', 422);
+                return;
+            }
+        }
+
         if (!$file) {
             Response::error('No file uploaded', 422);
             return;
@@ -992,4 +1129,102 @@ class QuizController
 
         Response::success(['config' => $config]);
     }
+	    /**
+     * POST /api/v1/quiz-sessions/{id}/upload-bg-music
+     * Загрузка фоновой музыки для квиза (сохраняется в config.bg_music).
+     */
+    public function uploadBackgroundMusic(Request $request, int|string $id): void
+    {
+        $id = (int) $id;
+        $db = Database::getInstance();
+
+        $session = $db->fetch('SELECT * FROM quiz_sessions WHERE id = :id', [':id' => $id]);
+        if (!$session) {
+            Response::notFound('Quiz session not found');
+            return;
+        }
+
+        $file = $request->file('file');
+        if (!$file) {
+            Response::error('No file uploaded', 422);
+            return;
+        }
+
+        $ext = strtolower(pathinfo($file['name'] ?? '', PATHINFO_EXTENSION));
+        $allowedExt = ['mp3', 'wav', 'ogg'];
+        if (!in_array($ext, $allowedExt, true)) {
+            Response::error('Allowed formats: mp3, wav, ogg', 422);
+            return;
+        }
+
+        $auth = $this->getAuthContext($request);
+        if ($auth['role'] === 'host' && (int) ($file['size'] ?? 0) > 2 * 1024 * 1024) {
+            Response::error('Размер фоновой музыки для ведущего не должен превышать 2 МБ', 422);
+            return;
+        }
+
+        $config = json_decode($session['config'] ?? '{}', true) ?: [];
+        $uploader = new \App\Core\FileUploader();
+
+        if (!empty($config['bg_music']) && ($config['bg_music_source'] ?? 'upload') === 'upload') {
+            $uploader->delete($config['bg_music']);
+        }
+
+        $uploadResult = $uploader->upload($file, 'music', $allowedExt);
+        $savedUrl = is_array($uploadResult)
+            ? ($uploadResult['url'] ?? $uploadResult['relative_path'] ?? '')
+            : (string) $uploadResult;
+
+        $config['bg_music'] = $savedUrl;
+        $config['bg_music_title'] = pathinfo($file['name'] ?? 'Фоновая музыка', PATHINFO_FILENAME);
+        $config['bg_music_source'] = 'upload';
+        if (!isset($config['bg_music_volume'])) {
+            $config['bg_music_volume'] = 0.35;
+        }
+
+        $db->execute(
+            'UPDATE quiz_sessions SET config = :config WHERE id = :id',
+            [
+                ':config' => json_encode($config, JSON_UNESCAPED_UNICODE),
+                ':id'     => $id,
+            ]
+        );
+
+        Response::success(['config' => $config]);
+    }
+
+    /**
+     * DELETE /api/v1/quiz-sessions/{id}/bg-music
+     * Удаление фоновой музыки из настроек квиза.
+     */
+    public function deleteBackgroundMusic(Request $request, int|string $id): void
+    {
+        $id = (int) $id;
+        $db = Database::getInstance();
+
+        $session = $db->fetch('SELECT * FROM quiz_sessions WHERE id = :id', [':id' => $id]);
+        if (!$session) {
+            Response::notFound('Quiz session not found');
+            return;
+        }
+
+        $config = json_decode($session['config'] ?? '{}', true) ?: [];
+        if (!empty($config['bg_music']) && ($config['bg_music_source'] ?? 'upload') === 'upload') {
+            $uploader = new \App\Core\FileUploader();
+            $uploader->delete($config['bg_music']);
+        }
+
+        unset($config['bg_music'], $config['bg_music_title'], $config['bg_music_source']);
+
+        $db->execute(
+            'UPDATE quiz_sessions SET config = :config WHERE id = :id',
+            [
+                ':config' => json_encode($config, JSON_UNESCAPED_UNICODE),
+                ':id'     => $id,
+            ]
+        );
+
+        Response::success(['config' => $config]);
+    }
+
 }

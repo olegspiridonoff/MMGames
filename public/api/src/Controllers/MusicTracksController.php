@@ -15,6 +15,25 @@ use App\Core\WorkerRunner;
 
 class MusicTracksController
 {
+	/**вспомогательные методы проверки прав пользователя**/
+	
+	private function getAuthContext(Request $request): array
+    {
+        $auth = $request->getAttribute('auth_user') ?? [];
+        return [
+            'role'    => $auth['role'] ?? 'admin',
+            'user_id' => (int) ($auth['user_id'] ?? 0),
+        ];
+    }
+
+    private function canModifyTrack(array $auth, array $track): bool
+    {
+        if ($auth['role'] === 'admin') {
+            return true;
+        }
+        return (int) ($track['created_by_user_id'] ?? 0) === $auth['user_id'] && (int) ($track['is_public'] ?? 1) === 0;
+    }
+
     /**
      * GET /api/v1/music-tracks
      * Список треков с пагинацией и фильтрами.
@@ -71,6 +90,12 @@ class MusicTracksController
             $where[] = '(mt.title LIKE :search OR mt.artist LIKE :search)';
             $params[':search'] = '%' . $search . '%';
         }
+		// условие видимости треков по пользователям
+		$auth = $this->getAuthContext($request);
+        if ($auth['role'] === 'host') {
+            $where[] = '(mt.is_public = 1 OR mt.created_by_user_id = :owner_id)';
+            $params[':owner_id'] = $auth['user_id'];
+        }
 
         $whereClause = !empty($where) ? 'WHERE ' . implode(' AND ', $where) : '';
 
@@ -82,9 +107,12 @@ class MusicTracksController
 
         // Получаем данные
         $tracks = $db->fetchAll(
-            "SELECT mt.* FROM music_tracks mt {$whereClause} ORDER BY mt.artist ASC, mt.title ASC LIMIT :limit OFFSET :offset",
+            "SELECT mt.*, u.display_name AS author_name FROM music_tracks mt 
+             LEFT JOIN users u ON mt.created_by_user_id = u.id 
+             {$whereClause} ORDER BY mt.is_public ASC, mt.artist ASC, mt.title ASC LIMIT :limit OFFSET :offset",
             array_merge($params, [':limit' => $perPage, ':offset' => $offset])
         );
+
 
         Response::paginated($tracks, $page, $perPage, $total);
     }
@@ -103,6 +131,15 @@ class MusicTracksController
             Response::notFound('Music track not found');
             return;
         }
+		
+		//Проверка доступа
+		$auth = $this->getAuthContext($request);
+        if ($auth['role'] === 'host' && (int) $track['is_public'] !== 1 && (int) $track['created_by_user_id'] !== $auth['user_id']) {
+			Response::error('Нет доступа к приватному треку другого ведущего', 403);
+			return;
+        }
+        $track['can_edit'] = $this->canModifyTrack($auth, $track);
+
 
         // Тематики
         $track['themes'] = $db->fetchAll(
@@ -144,16 +181,16 @@ class MusicTracksController
             return;
         }
 
-        $album = $request->input('album');
-        $releaseYear = $request->input('release_year');
-        $genre = $request->input('genre');
-        $duration = $request->input('duration_seconds');
-        $notes = $request->input('notes');
+        $auth = $this->getAuthContext($request);
+        $createdBy = $auth['role'] === 'host' ? $auth['user_id'] : null;
+        $isPublic = $auth['role'] === 'host' ? 0 : 1;
 
         $id = $db->insert(
-            'INSERT INTO music_tracks (title, artist, album, release_year, genre, duration_seconds, notes) 
-             VALUES (:title, :artist, :album, :release_year, :genre, :duration, :notes)',
+            'INSERT INTO music_tracks (created_by_user_id, is_public, title, artist, album, release_year, genre, duration_seconds, notes) 
+             VALUES (:created_by, :is_public, :title, :artist, :album, :release_year, :genre, :duration, :notes)',
             [
+                ':created_by'   => $createdBy,
+                ':is_public'    => $isPublic,
                 ':title'        => $title,
                 ':artist'       => $artist,
                 ':album'        => $album,
@@ -163,6 +200,7 @@ class MusicTracksController
                 ':notes'        => $notes,
             ]
         );
+
 
         // Привязка тематик
         $themeIds = $request->input('theme_ids', []);
@@ -188,6 +226,12 @@ class MusicTracksController
             Response::notFound('Music track not found');
             return;
         }
+		
+		if (!$this->canModifyTrack($this->getAuthContext($request), $track)) {
+            Response::error('Вы можете редактировать только свои личные треки', 403);
+            return;
+        }
+
 
         $updates = [];
         $params = [':id' => $id];
@@ -244,6 +288,11 @@ class MusicTracksController
             Response::notFound('Music track not found');
             return;
         }
+		
+		if (!$this->canModifyTrack($this->getAuthContext($request), $track)) {
+            Response::error('Вы можете редактировать только свои личные треки', 403);
+            return;
+        }
 
         $uploader = new FileUploader();
 
@@ -289,8 +338,14 @@ class MusicTracksController
      */
     public function uploadVideo(Request $request, int $id): void
     {
+        $auth = $this->getAuthContext($request);
+        if ($auth['role'] === 'host') {
+            Response::error('Ведущим запрещена загрузка видеофайлов', 403);
+            return;
+        }
         $this->uploadMedia($request, $id, 'video_clip_path', 'video', ['mp4']);
     }
+
 
     /**
      * POST /api/v1/music-tracks/{id}/upload/midi
@@ -298,11 +353,37 @@ class MusicTracksController
      */
     public function uploadMidi(Request $request, int $id): void
     {
-        $db = Database::getInstance();
+        $auth = $this->getAuthContext($request);
+        if (!$this->canModifyTrack($auth, $track)) {
+            Response::error('Вы можете загружать файлы только в свои личные треки', 403);
+            return;
+        }
+
+        if (!$request->hasFile('file')) {
+            Response::error('No file uploaded', 400);
+            return;
+        }
+
+        $file = $request->file('file');
+        if ($auth['role'] === 'host' && in_array($dbField, ['full_track_path', 'minus_path'], true)) {
+            $maxHostAudio = 2 * 1024 * 1024; // 2 МБ
+            if ((int) ($file['size'] ?? 0) > $maxHostAudio) {
+                Response::error('Размер аудиофайла для ведущего не должен превышать 2 МБ', 422);
+                return;
+            }
+        }
+
+		
+		$db = Database::getInstance();
 
         $track = $db->fetch('SELECT * FROM music_tracks WHERE id = :id', [':id' => $id]);
         if (!$track) {
             Response::notFound('Music track not found');
+            return;
+        }
+		
+		if (!$this->canModifyTrack($this->getAuthContext($request), $track)) {
+            Response::error('Вы можете редактировать только свои личные треки', 403);
             return;
         }
 
@@ -397,6 +478,11 @@ class MusicTracksController
         $track = $db->fetch('SELECT * FROM music_tracks WHERE id = :id', [':id' => $id]);
         if (!$track) {
             Response::notFound('Music track not found');
+            return;
+        }
+		
+		if (!$this->canModifyTrack($this->getAuthContext($request), $track)) {
+            Response::error('Вы можете редактировать только свои личные треки', 403);
             return;
         }
 
@@ -504,7 +590,27 @@ class MusicTracksController
      */
     private function uploadMedia(Request $request, int $id, string $dbField, string $subfolder, array $extensions): void
     {
-        $db = Database::getInstance();
+        $auth = $this->getAuthContext($request);
+        if (!$this->canModifyTrack($auth, $track)) {
+            Response::error('Вы можете загружать файлы только в свои личные треки', 403);
+            return;
+        }
+
+        if (!$request->hasFile('file')) {
+            Response::error('No file uploaded', 400);
+            return;
+        }
+
+        $file = $request->file('file');
+        if ($auth['role'] === 'host' && in_array($dbField, ['full_track_path', 'minus_path'], true)) {
+            $maxHostAudio = 2 * 1024 * 1024; // 2 МБ
+            if ((int) ($file['size'] ?? 0) > $maxHostAudio) {
+                Response::error('Размер аудиофайла для ведущего не должен превышать 2 МБ', 422);
+                return;
+            }
+        }
+		
+		$db = Database::getInstance();
 
         $track = $db->fetch('SELECT * FROM music_tracks WHERE id = :id', [':id' => $id]);
         if (!$track) {
@@ -562,5 +668,22 @@ class MusicTracksController
                 );
             }
         }
+    }
+	
+	    /**
+     * POST /api/v1/music-tracks/{id}/publish
+     * Перенести личный трек ведущего в общий пул (только admin).
+     */
+    public function publish(Request $request, int|string $id): void
+    {
+        $auth = $this->getAuthContext($request);
+        if ($auth['role'] !== 'admin') {
+            Response::error('Только администратор может переносить треки в общий пул', 403);
+            return;
+        }
+
+        $db = Database::getInstance();
+        $db->execute('UPDATE music_tracks SET is_public = 1 WHERE id = :id', [':id' => (int) $id]);
+        Response::success(['is_public' => 1]);
     }
 }

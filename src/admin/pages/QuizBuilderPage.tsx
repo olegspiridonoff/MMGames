@@ -10,9 +10,20 @@ interface Theme {
 interface QuizConfig {
   bg_image?: string;
   bg_effect?: 'none' | 'snow' | 'confetti' | 'stars' | 'notes';
+  bg_music?: string;
+  bg_music_title?: string;
+  bg_music_source?: 'upload' | 'library';
+  bg_music_volume?: number;
   victory_fanfare?: string;
   victory_media?: string;
   victory_media_type?: 'image' | 'video';
+}
+
+interface MusicTrackOption {
+  id: number;
+  title: string;
+  artist: string;
+  full_track_path?: string | null;
 }
 
 interface QuizSession {
@@ -40,6 +51,7 @@ export default function QuizBuilderPage() {
   const [quizType, setQuizType] = useState<'music' | 'movie'>('music');
   const [sessions, setSessions] = useState<QuizSession[]>([]);
   const [themes, setThemes] = useState<Theme[]>([]);
+  const [libraryTracks, setLibraryTracks] = useState<MusicTrackOption[]>([]);
   const [activeSession, setActiveSession] = useState<QuizSession | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -52,9 +64,9 @@ export default function QuizBuilderPage() {
   const [generating, setGenerating] = useState(false);
 
   const [uploadingBg, setUploadingBg] = useState(false);
+  const [uploadingBgMusic, setUploadingBgMusic] = useState(false);
   const [uploadingVictory, setUploadingVictory] = useState(false);
 
-  // Модальное окно добавления вопроса в раунд
   const [pickerRound, setPickerRound] = useState<any | null>(null);
   const [bankQuestions, setBankQuestions] = useState<BankQuestion[]>([]);
   const [loadingBank, setLoadingBank] = useState(false);
@@ -65,12 +77,15 @@ export default function QuizBuilderPage() {
   const loadInitial = async (targetType: 'music' | 'movie' = quizType) => {
     setLoading(true);
     try {
-      const [sessRes, themesRes] = await Promise.all([
+      const [sessRes, themesRes, tracksRes] = await Promise.all([
         api.get<any>(`/quiz-sessions?type=${targetType}`),
         api.get<any>('/themes'),
+        api.get<any>('/music-tracks'),
       ]);
       setSessions(sessRes.data || []);
       setThemes(themesRes.data || []);
+      const tracksWithAudio = (tracksRes.data || []).filter((t: MusicTrackOption) => Boolean(t.full_track_path));
+      setLibraryTracks(tracksWithAudio);
     } catch {
       alert('Ошибка загрузки данных квиза');
     } finally {
@@ -169,16 +184,15 @@ export default function QuizBuilderPage() {
     setPickerRound(round);
     setBankSearch('');
     setBankThemeFilter('all');
-    if (bankQuestions.length === 0) {
-      setLoadingBank(true);
-      try {
-        const res = await api.get<any>(`/quiz-questions?type=${quizType}`);
-        setBankQuestions(res.data || []);
-      } catch {
-        alert('Не удалось загрузить базу вопросов');
-      } finally {
-        setLoadingBank(false);
-      }
+    setLoadingBank(true);
+    try {
+      const targetType = activeSession?.type === 'movie' ? 'movie' : 'music';
+      const res = await api.get<any>(`/quiz-questions?type=${targetType}`);
+      setBankQuestions(res.data || []);
+    } catch {
+      alert('Не удалось загрузить базу вопросов');
+    } finally {
+      setLoadingBank(false);
     }
   };
 
@@ -260,6 +274,65 @@ export default function QuizBuilderPage() {
     }
   };
 
+  const handleUploadBgMusic = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !activeSession) return;
+    setUploadingBgMusic(true);
+    try {
+      const res = await api.upload<any>(`/quiz-sessions/${activeSession.id}/upload-bg-music`, file);
+      setActiveSession((prev) => (prev ? { ...prev, config: res.data.config } : prev));
+    } catch (err: any) {
+      alert(err.message || 'Ошибка загрузки фоновой музыки');
+    } finally {
+      setUploadingBgMusic(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleSelectLibraryBgMusic = async (trackIdStr: string) => {
+    if (!activeSession || !trackIdStr) return;
+    const track = libraryTracks.find((t) => String(t.id) === trackIdStr);
+    if (!track || !track.full_track_path) return;
+
+    try {
+      if (activeSession.config?.bg_music && activeSession.config.bg_music_source === 'upload') {
+        await api.delete(`/quiz-sessions/${activeSession.id}/bg-music`);
+      }
+      const newConfig: QuizConfig = {
+        ...(activeSession.config || {}),
+        bg_music: track.full_track_path,
+        bg_music_title: `${track.artist} — ${track.title}`,
+        bg_music_source: 'library',
+        bg_music_volume: activeSession.config?.bg_music_volume ?? 0.35,
+      };
+      await api.put<any>(`/quiz-sessions/${activeSession.id}`, { config: newConfig });
+      setActiveSession((prev) => (prev ? { ...prev, config: newConfig } : prev));
+    } catch (err: any) {
+      alert(err.message || 'Ошибка выбора трека');
+    }
+  };
+
+  const handleRemoveBgMusic = async () => {
+    if (!activeSession) return;
+    try {
+      const res = await api.delete<any>(`/quiz-sessions/${activeSession.id}/bg-music`);
+      setActiveSession((prev) => (prev ? { ...prev, config: res.data.config } : prev));
+    } catch (err: any) {
+      alert(err.message || 'Ошибка удаления фоновой музыки');
+    }
+  };
+
+  const handleChangeBgMusicVolume = async (vol: number) => {
+    if (!activeSession) return;
+    const newConfig: QuizConfig = { ...(activeSession.config || {}), bg_music_volume: vol };
+    setActiveSession((prev) => (prev ? { ...prev, config: newConfig } : prev));
+    try {
+      await api.put<any>(`/quiz-sessions/${activeSession.id}`, { config: newConfig });
+    } catch {
+      // Тихое сохранение
+    }
+  };
+
   const handleStartGame = async () => {
     if (!activeSession) return;
     try {
@@ -298,6 +371,8 @@ export default function QuizBuilderPage() {
     }
     return true;
   });
+
+
   return (
     <div className="space-y-6">
       {/* Скрытая область для печати бланков А6 (4 на А4) */}
@@ -451,6 +526,7 @@ export default function QuizBuilderPage() {
             </button>
           </div>
         </div>
+
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           {/* Левая колонка: список пакетов */}
           <div className="card p-4 space-y-4 self-start">
@@ -535,6 +611,7 @@ export default function QuizBuilderPage() {
                       </button>
                     </div>
                   </div>
+
                   {/* Оформление и анимации */}
                   <div className="bg-gray-50 p-4 rounded-xl border space-y-4">
                     <h3 className="font-semibold text-gray-800">Оформление экрана и финала</h3>
@@ -583,10 +660,10 @@ export default function QuizBuilderPage() {
                       </div>
 
                       <div>
-                        <label className="label">Анимация победы (.gif / .mp4)</label>
+                        <label className="label">Анимация победы (.gif / .mp4 / .webp)</label>
                         <input
                           type="file"
-                          accept=".gif,.mp4,.webm"
+                          accept=".gif,.mp4,.webm,.webp"
                           className="input text-sm bg-white"
                           disabled={uploadingVictory}
                           onChange={handleUploadVictory}
@@ -598,7 +675,79 @@ export default function QuizBuilderPage() {
                         )}
                       </div>
                     </div>
+                    {/* Фоновая музыка квиза */}
+                    <div className="pt-3 border-t border-gray-200 space-y-3">
+                      <div className="flex items-center justify-between">
+                        <h4 className="font-medium text-sm text-gray-800">
+                          🎶 Фоновая музыка (лобби, размышление над вопросами без звука, разбор ответов)
+                        </h4>
+                        {cfg.bg_music && (
+                          <button
+                            type="button"
+                            onClick={handleRemoveBgMusic}
+                            className="text-xs text-red-600 hover:text-red-800 font-medium"
+                          >
+                            ✕ Убрать музыку
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div>
+                          <label className="label">Загрузить аудиофайл (.mp3 / .wav / .ogg)</label>
+                          <input
+                            type="file"
+                            accept=".mp3,.wav,.ogg,audio/*"
+                            className="input text-sm bg-white"
+                            disabled={uploadingBgMusic}
+                            onChange={handleUploadBgMusic}
+                          />
+                        </div>
+
+                        <div>
+                          <label className="label">Или выбрать трек из медиатеки</label>
+                          <select
+                            className="select bg-white"
+                            value=""
+                            onChange={(e) => handleSelectLibraryBgMusic(e.target.value)}
+                          >
+                            <option value="">— Выберите трек из базы ({libraryTracks.length}) —</option>
+                            {libraryTracks.map((t) => (
+                              <option key={t.id} value={t.id}>
+                                {t.artist} — {t.title}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+
+                      {cfg.bg_music && (
+                        <div className="bg-white p-3 rounded-lg border flex flex-col md:flex-row md:items-center gap-3">
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-semibold text-blue-700 truncate mb-1">
+                              🎵 {cfg.bg_music_title || 'Фоновая дорожка'}
+                            </div>
+                            <audio controls src={cfg.bg_music} className="w-full h-8" />
+                          </div>
+                          <div className="w-full md:w-44 shrink-0">
+                            <label className="block text-xs text-gray-600 mb-1">
+                              Громкость в игре: {Math.round((cfg.bg_music_volume ?? 0.35) * 100)}%
+                            </label>
+                            <input
+                              type="range"
+                              min={0.05}
+                              max={1}
+                              step={0.05}
+                              value={cfg.bg_music_volume ?? 0.35}
+                              onChange={(e) => handleChangeBgMusicVolume(Number(e.target.value))}
+                              className="w-full"
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
                   </div>
+
                   {/* Генератор раундов */}
                   <div className="space-y-3 pt-2">
                     <h3 className="font-semibold text-gray-800">Автоподбор вопросов по тематикам</h3>

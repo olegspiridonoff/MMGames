@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { api } from '../../shared/utils/api';
+import { useAuth } from '../hooks/useAuth';
 
 interface Theme {
   id: number;
@@ -18,6 +19,9 @@ interface MusicTrack {
   has_quiz_questions: number;
   has_melody_midi: number;
   has_voice_show: number;
+  created_by_user_id?: number | null;
+  is_public?: number;
+  author_name?: string | null;
 }
 
 export default function MusicTracksPage() {
@@ -27,6 +31,7 @@ export default function MusicTracksPage() {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [selectedTheme, setSelectedTheme] = useState<string>('');
+  const { isAdmin, user } = useAuth();
 
   // Быстрое создание трека
   const [showCreate, setShowCreate] = useState(false);
@@ -82,6 +87,15 @@ export default function MusicTracksPage() {
       alert(err.message || 'Ошибка при создании трека');
     } finally {
       setCreating(false);
+    }
+  };
+  const handlePublish = async (id: number, title: string) => {
+    if (!confirm(`Перенести трек «${title}» в общий пул для всех ведущих?`)) return;
+    try {
+      await api.post<any>(`/music-tracks/${id}/publish`);
+      setTracks((prev) => prev.map((t) => (t.id === id ? { ...t, is_public: 1 } : t)));
+    } catch (err: any) {
+      alert(err.message || 'Ошибка публикации');
     }
   };
 
@@ -209,32 +223,41 @@ export default function MusicTracksPage() {
                     <td className="text-sm text-gray-500">{track.release_year || '—'}</td>
                     <td>
                       <div className="flex flex-wrap gap-1.5">
+                        {Number(track.is_public ?? 1) === 0 && (
+                          <span className="badge bg-purple-100 text-purple-800">
+                            🔒 Личный{track.author_name ? ` (${track.author_name})` : ''}
+                          </span>
+                        )}
                         {track.full_track_path ? (
                           <span className="badge-success">MP3</span>
                         ) : (
                           <span className="badge-warning">Нет MP3</span>
                         )}
-                        {track.has_quiz_questions ? (
-                          <span className="badge-info">Квиз</span>
-                        ) : null}
-                        {track.has_melody_midi ? (
-                          <span className="badge-info">MIDI</span>
-                        ) : null}
+                        {track.has_quiz_questions ? <span className="badge-info">Квиз</span> : null}
+                        {track.has_melody_midi ? <span className="badge-info">MIDI</span> : null}
                       </div>
                     </td>
                     <td className="text-right space-x-2">
-                      <Link
-                        to={`/admin/music/${track.id}`}
-                        className="btn-secondary btn-sm"
-                      >
-                        Настроить
+                      {isAdmin && Number(track.is_public ?? 1) === 0 && (
+                        <button
+                          type="button"
+                          onClick={() => handlePublish(track.id, `${track.artist} - ${track.title}`)}
+                          className="btn-success btn-sm"
+                        >
+                          🌐 В общий пул
+                        </button>
+                      )}
+                      <Link to={`/admin/music/${track.id}`} className="btn-secondary btn-sm">
+                        {isAdmin || Number(track.created_by_user_id) === user?.userId ? 'Настроить' : 'Просмотр'}
                       </Link>
-                      <button
-                        onClick={() => handleDelete(track.id, `${track.artist} - ${track.title}`)}
-                        className="btn-danger btn-sm"
-                      >
-                        Удалить
-                      </button>
+                      {(isAdmin || (Number(track.is_public ?? 1) === 0 && Number(track.created_by_user_id) === user?.userId)) && (
+                        <button
+                          onClick={() => handleDelete(track.id, `${track.artist} - ${track.title}`)}
+                          className="btn-danger btn-sm"
+                        >
+                          Удалить
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))}

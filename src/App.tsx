@@ -13,6 +13,7 @@ import MoviesPage from './admin/pages/MoviesPage';
 import MovieEditPage from './admin/pages/MovieEditPage';
 import QuizBuilderPage from './admin/pages/QuizBuilderPage';
 import QuizGameScreen from './game/pages/QuizGameScreen';
+import UsersPage from './admin/pages/UsersPage';
 
 export default function App() {
   return (
@@ -37,6 +38,7 @@ export default function App() {
           <Route path="melody" element={<PlaceholderPage title="Мелодия" />} />
           <Route path="jeopardy" element={<PlaceholderPage title="Своя игра" />} />
           <Route path="voice" element={<PlaceholderPage title="Шоу Голос" />} />
+          <Route path="users" element={<UsersPage />} />
           <Route path="settings" element={<PlaceholderPage title="Настройки" />} />
         </Route>
 

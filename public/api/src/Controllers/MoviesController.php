@@ -14,7 +14,39 @@ use App\Core\FileUploader;
 
 class MoviesController
 {
-    /**
+    /**Методы доступа**/
+	
+	private function getAuthContext(Request $request): array
+    {
+        $auth = $request->getAttribute('auth_user') ?? [];
+        return [
+            'role'    => $auth['role'] ?? 'admin',
+            'user_id' => (int) ($auth['user_id'] ?? 0),
+        ];
+    }
+
+    private function canModifyMovie(array $auth, array $movie): bool
+    {
+        if ($auth['role'] === 'admin') {
+            return true;
+        }
+        return (int) ($movie['created_by_user_id'] ?? 0) === $auth['user_id']
+            && (int) ($movie['is_public'] ?? 1) === 0;
+    }
+
+    private function denyIfHost(Request $request, string $message = 'Ведущим запрещена работа с видеофайлами'): bool
+    {
+        $auth = $this->getAuthContext($request);
+        if ($auth['role'] === 'host') {
+            Response::error($message, 403);
+            return true;
+        }
+        return false;
+    }
+
+	
+	
+	/**
      * GET /api/v1/movies
      * Список фильмов с пагинацией и фильтрами.
      */
@@ -70,6 +102,12 @@ class MoviesController
             $where[] = 'm.genre = :genre';
             $params[':genre'] = $genre;
         }
+		//Фильтр по роли
+		$auth = $this->getAuthContext($request);
+        if ($auth['role'] === 'host') {
+            $where[] = '(m.is_public = 1 OR m.created_by_user_id = :owner_id)';
+            $params[':owner_id'] = $auth['user_id'];
+        }
 
         $whereClause = !empty($where) ? 'WHERE ' . implode(' AND ', $where) : '';
 
@@ -81,9 +119,12 @@ class MoviesController
 
         // Получаем данные
         $movies = $db->fetchAll(
-            "SELECT m.* FROM movies m {$whereClause} ORDER BY m.title ASC LIMIT :limit OFFSET :offset",
+            "SELECT m.*, u.display_name AS author_name FROM movies m 
+             LEFT JOIN users u ON m.created_by_user_id = u.id 
+             {$whereClause} ORDER BY m.is_public ASC, m.title ASC LIMIT :limit OFFSET :offset",
             array_merge($params, [':limit' => $perPage, ':offset' => $offset])
         );
+
 
         Response::paginated($movies, $page, $perPage, $total);
     }
@@ -102,6 +143,14 @@ class MoviesController
             Response::notFound('Movie not found');
             return;
         }
+		//проверка роли пользователя
+        $auth = $this->getAuthContext($request);
+        if ($auth['role'] === 'host' && (int) $movie['is_public'] !== 1 && (int) $movie['created_by_user_id'] !== $auth['user_id']) {
+            Response::error('Нет доступа к приватному фильму другого ведущего', 403);
+            return;
+        }
+        $movie['can_edit'] = $this->canModifyMovie($auth, $movie);
+
 
         // Тематики
         $movie['themes'] = $db->fetchAll(
@@ -144,22 +193,26 @@ class MoviesController
         $kinopoiskUrl = $request->input('kinopoisk_url');
         $duration = $request->input('duration_seconds');
         $notes = $request->input('notes');
+		        $auth = $this->getAuthContext($request);
+        $createdBy = $auth['role'] === 'host' ? $auth['user_id'] : null;
+        $isPublic = $auth['role'] === 'host' ? 0 : 1;
 
         $id = $db->insert(
-            'INSERT INTO movies (title, director, main_cast, release_year, genre, imdb_url, kinopoisk_url, duration_seconds, notes) 
-             VALUES (:title, :director, :main_cast, :release_year, :genre, :imdb_url, :kinopoisk_url, :duration, :notes)',
+            'INSERT INTO movies (created_by_user_id, is_public, title, director, main_cast, release_year, genre, duration_seconds, notes) 
+             VALUES (:created_by, :is_public, :title, :director, :main_cast, :release_year, :genre, :duration, :notes)',
             [
-                ':title'         => $title,
-                ':director'      => $director,
-                ':main_cast'     => $mainCast,
-                ':release_year'  => $releaseYear !== null ? (int) $releaseYear : null,
-                ':genre'         => $genre,
-                ':imdb_url'      => $imdbUrl,
-                ':kinopoisk_url' => $kinopoiskUrl,
-                ':duration'      => $duration !== null ? (int) $duration : null,
-                ':notes'         => $notes,
+                ':created_by'   => $createdBy,
+                ':is_public'    => $isPublic,
+                ':title'        => $title,
+                ':director'     => $director,
+                ':main_cast'    => $mainCast,
+                ':release_year' => $releaseYear !== null && $releaseYear !== '' ? (int) $releaseYear : null,
+                ':genre'        => $genre,
+                ':duration'     => $duration !== null && $duration !== '' ? (int) $duration : null,
+                ':notes'        => $notes,
             ]
         );
+
 
         // Привязка тематик
         $themeIds = $request->input('theme_ids', []);
@@ -185,6 +238,11 @@ class MoviesController
             Response::notFound('Movie not found');
             return;
         }
+        if (!$this->canModifyMovie($this->getAuthContext($request), $movie)) {
+            Response::error('Вы можете редактировать только свои личные фильмы', 403);
+            return;
+        }
+
 
         $updates = [];
         $params = [':id' => $id];
@@ -245,6 +303,10 @@ class MoviesController
             Response::notFound('Movie not found');
             return;
         }
+        if (!$this->canModifyMovie($this->getAuthContext($request), $movie)) {
+            Response::error('Вы можете редактировать только свои личные фильмы', 403);
+            return;
+        }
 
         $uploader = new FileUploader();
 
@@ -268,7 +330,11 @@ class MoviesController
      */
     public function uploadVideo(Request $request, int $id): void
     {
-        $db = Database::getInstance();
+        if ($this->denyIfHost($request)) {
+            return;
+        }
+        
+		$db = Database::getInstance();
 
         $movie = $db->fetch('SELECT * FROM movies WHERE id = :id', [':id' => $id]);
         if (!$movie) {
@@ -311,6 +377,10 @@ class MoviesController
      */
     public function deleteVideo(Request $request, int $id): void
     {
+        if ($this->denyIfHost($request)) {
+            return;
+        }
+
         $db = Database::getInstance();
 
         $movie = $db->fetch('SELECT * FROM movies WHERE id = :id', [':id' => $id]);
@@ -338,6 +408,10 @@ class MoviesController
      */
     public function cutVideoServer(Request $request, int|string $id): void
     {
+        if ($this->denyIfHost($request)) {
+            return;
+        }
+
         $id = (int) $id;
         $db = Database::getInstance();
 
@@ -604,6 +678,10 @@ class MoviesController
      */
     public function probeLibraryVideo(Request $request): void
     {
+        if ($this->denyIfHost($request)) {
+            return;
+        }
+
         try {
             $rawPath = (string) $request->query('path', '');
             $filePath = $this->resolveSafeLibraryFile($rawPath);
@@ -686,6 +764,10 @@ class MoviesController
             Response::notFound('Movie not found');
             return;
         }
+        if (!$this->canModifyMovie($this->getAuthContext($request), $movie)) {
+            Response::error('Вы можете редактировать только свои личные фильмы', 403);
+            return;
+        }
 
         if (!$request->hasFile('file')) {
             Response::error('No file uploaded', 400);
@@ -722,6 +804,10 @@ class MoviesController
      */
     public function browseLibrary(Request $request): void
     {
+        if ($this->denyIfHost($request)) {
+            return;
+        }
+
         $rootRaw = trim((string) (getenv('MOVIES_LIBRARY_PATH') ?: ''));
         if ($rootRaw === '') {
             Response::error('Переменная MOVIES_LIBRARY_PATH не задана в .env', 422);
@@ -813,5 +899,22 @@ class MoviesController
                 );
             }
         }
+    }
+	
+	    /**
+     * POST /api/v1/movies/{id}/publish
+     * Перенести личный фильм ведущего в общий пул (только admin).
+     */
+    public function publish(Request $request, int|string $id): void
+    {
+        $auth = $this->getAuthContext($request);
+        if ($auth['role'] !== 'admin') {
+            Response::error('Только администратор может переносить фильмы в общий пул', 403);
+            return;
+        }
+
+        $db = Database::getInstance();
+        $db->execute('UPDATE movies SET is_public = 1 WHERE id = :id', [':id' => (int) $id]);
+        Response::success(['is_public' => 1]);
     }
 }

@@ -40,10 +40,14 @@ interface QuizRound {
 interface QuizConfig {
   bg_image?: string;
   bg_effect?: BgEffectType;
+  bg_music?: string;
+  bg_music_title?: string;
+  bg_music_volume?: number;
   victory_fanfare?: string;
   victory_media?: string;
   victory_media_type?: 'image' | 'video';
 }
+
 
 type Phase = 'lobby' | 'question' | 'round_review' | 'finished';
 
@@ -75,6 +79,10 @@ export default function QuizGameScreen() {
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const fanfareRef = useRef<HTMLAudioElement | null>(null);
+  const bgAudioRef = useRef<HTMLAudioElement | null>(null);
+  const [bgMusicEnabled, setBgMusicEnabled] = useState(true);
+  const [bgMusicVolume, setBgMusicVolume] = useState(0.35);
+
   const [isPlaying, setIsPlaying] = useState(false);
   const [audioCurrent, setAudioCurrent] = useState(0);
   const [audioDuration, setAudioDuration] = useState(0);
@@ -95,6 +103,9 @@ export default function QuizGameScreen() {
         setQuizType(detectedType);
         setQuizName(data.name || (detectedType === 'movie' ? 'Киноквиз' : 'Музыкальный квиз'));
         setQuizConfig(data.config || { bg_effect: 'none' });
+        if (typeof data.config?.bg_music_volume === 'number') {
+          setBgMusicVolume(data.config.bg_music_volume);
+        }
 
         const parsedRounds: QuizRound[] = (data.rounds || []).map((r: any) => ({
           id: r.id,
@@ -208,6 +219,45 @@ export default function QuizGameScreen() {
     const id = setInterval(() => setTimer((t) => t - 1), 1000);
     return () => clearInterval(id);
   }, [timerRunning, timer]);
+
+  useEffect(() => {
+    const bg = bgAudioRef.current;
+    if (!bg || !quizConfig.bg_music) return;
+
+    if (!bgMusicEnabled || phase === 'finished') {
+      bg.pause();
+      return;
+    }
+
+    if (bg.src !== new URL(quizConfig.bg_music, window.location.origin).href) {
+      bg.src = quizConfig.bg_music;
+      bg.loop = true;
+    }
+
+    const isQuestionMediaActive =
+      (phase === 'question' && Boolean(currentQ?.trackUrl || currentQ?.mediaType === 'video')) ||
+      isPlaying ||
+      videoPlaying;
+
+    bg.volume = isQuestionMediaActive ? Math.min(0.08, bgMusicVolume * 0.25) : bgMusicVolume;
+
+    if (bg.paused) {
+      bg.play().catch(() => {
+        // Браузер может заблокировать автозапуск до первого клика
+      });
+    }
+  }, [
+    quizConfig.bg_music,
+    bgMusicEnabled,
+    bgMusicVolume,
+    phase,
+    roundIdx,
+    questionIdx,
+    isPlaying,
+    videoPlaying,
+    currentQ?.trackUrl,
+    currentQ?.mediaType,
+  ]);
 
   const playTrack = (url: string, startSec = 0, reviewQId: number | null = null) => {
     if (!audioRef.current) return;
@@ -362,6 +412,8 @@ export default function QuizGameScreen() {
         }}
       />
       <audio ref={fanfareRef} />
+      <audio ref={bgAudioRef} loop />
+
 
       {timeUpOverlay && phase === 'question' && (
         <div
@@ -390,6 +442,31 @@ export default function QuizGameScreen() {
               {phase === 'question' && ` • Вопрос ${questionIdx + 1} / ${currentRound.questions.length}`}
             </span>
           )}
+		    {quizConfig.bg_music && (
+            <div className="flex items-center gap-2 bg-white/10 px-2.5 py-1 rounded-lg border border-white/15">
+              <button
+                type="button"
+                onClick={() => setBgMusicEnabled((prev) => !prev)}
+                className="text-xs font-semibold hover:text-blue-200"
+                title={quizConfig.bg_music_title || 'Фоновая музыка'}
+              >
+                {bgMusicEnabled ? '🎶 Фон: ВКЛ' : '🔇 Фон: ВЫКЛ'}
+              </button>
+              {bgMusicEnabled && (
+                <input
+                  type="range"
+                  min={0.05}
+                  max={1}
+                  step={0.05}
+                  value={bgMusicVolume}
+                  onChange={(e) => setBgMusicVolume(Number(e.target.value))}
+                  className="w-16 accent-blue-400 cursor-pointer"
+                  title="Громкость фоновой музыки"
+                />
+              )}
+            </div>
+          )}
+
           <Link to="/admin/quiz" className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-sm">
             В админку
           </Link>

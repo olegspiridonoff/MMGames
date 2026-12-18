@@ -1,13 +1,15 @@
 /**
- * Sidebar — боковая навигация админ-панели.
+ * Sidebar — боковая навигация админ-панели с учётом роли (admin / host).
  */
 
 import { NavLink } from 'react-router-dom';
+import { useAuth } from '../../hooks/useAuth';
 
 interface NavItem {
   to: string;
   label: string;
   icon: string;
+  adminOnly?: boolean;
 }
 
 const navItems: NavItem[] = [
@@ -20,24 +22,29 @@ const navItems: NavItem[] = [
   { to: '/admin/melody', label: 'Мелодия', icon: '🎶' },
   { to: '/admin/jeopardy', label: 'Своя игра', icon: '💰' },
   { to: '/admin/voice', label: 'Шоу Голос', icon: '🎤' },
-  { to: '/admin/settings', label: 'Настройки', icon: '⚙️' },
+  { to: '/admin/users', label: 'Ведущие', icon: '👥', adminOnly: true },
+  { to: '/admin/settings', label: 'Настройки', icon: '⚙️', adminOnly: true },
 ];
 
 export default function Sidebar() {
+  const { isAdmin, user } = useAuth();
+
+  const visibleItems = navItems.filter((item) => !item.adminOnly || isAdmin);
+
   return (
     <aside className="w-64 bg-gray-900 text-white min-h-screen flex flex-col">
-      {/* Логотип */}
       <div className="p-6 border-b border-gray-800">
         <h1 className="text-xl font-bold flex items-center gap-2">
           <span>🎵🎬</span>
           <span>МузКиноИгры</span>
         </h1>
-        <p className="text-xs text-gray-400 mt-1">Админ-панель</p>
+        <p className="text-xs text-blue-300 mt-1.5 font-medium truncate">
+          {user?.displayName || 'Администратор'} ({isAdmin ? 'Админ' : 'Ведущий'})
+        </p>
       </div>
 
-      {/* Навигация */}
       <nav className="flex-1 p-4 space-y-1 overflow-y-auto">
-        {navItems.map((item) => (
+        {visibleItems.map((item) => (
           <NavLink
             key={item.to}
             to={item.to}
@@ -56,7 +63,6 @@ export default function Sidebar() {
         ))}
       </nav>
 
-      {/* Нижняя часть */}
       <div className="p-4 border-t border-gray-800">
         <a
           href="/game"

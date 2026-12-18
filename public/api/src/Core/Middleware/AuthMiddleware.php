@@ -96,6 +96,26 @@ class AuthMiddleware
     }
 
     /**
+     * Сгенерировать токен для ведущего (host).
+     */
+    public static function generateHostToken(int $userId, string $login, string $displayName): string
+    {
+        $ttl = (int) (getenv('AUTH_TOKEN_TTL') ?: 86400);
+
+        $payload = [
+            'role'         => 'host',
+            'user_id'      => $userId,
+            'login'        => $login,
+            'display_name' => $displayName,
+            'exp'          => time() + $ttl,
+            'iat'          => time(),
+        ];
+
+        return self::signPayload($payload);
+    }
+
+
+    /**
      * Сгенерировать токен для жюри (с привязкой к сессии).
      */
     public static function generateJuryToken(int $voiceSessionId): string

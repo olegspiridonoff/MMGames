@@ -14,6 +14,7 @@ use App\Core\Response;
 use App\Core\Database;
 use App\Core\Middleware\AuthMiddleware;
 use App\Controllers\AuthController;
+use App\Controllers\UsersController;
 use App\Controllers\ThemesController;
 use App\Controllers\MusicTracksController;
 use App\Controllers\MoviesController;
@@ -74,9 +75,13 @@ $router->get('/api/v1/game-sessions/{session_key}', function (Request $request, 
 // ============================================================
 
 $router->post('/api/v1/auth/login', [AuthController::class, 'login']);
+$router->post('/api/v1/auth/forgot-password', [AuthController::class, 'forgotPassword']);
+$router->post('/api/v1/auth/reset-password', [AuthController::class, 'resetPassword']);
 $router->post('/api/v1/auth/logout', [AuthController::class, 'logout']);
 $router->get('/api/v1/auth/check', [AuthController::class, 'check']);
 $router->post('/api/v1/auth/jury', [AuthController::class, 'juryAuth']);
+
+
 
 // ============================================================
 // ЗАЩИЩЁННЫЕ МАРШРУТЫ (требуют Bearer-токен)
@@ -86,6 +91,14 @@ $router->group('/api/v1', function (Router $router) {
 
     // ---------- Настройки ----------
     $router->put('/settings', [SettingsController::class, 'update']);
+	
+	// ---------- Ведущие (пользователи) ----------
+	$router->get('/users', [UsersController::class, 'index']);
+	$router->post('/users', [UsersController::class, 'store']);
+	$router->put('/users/{id}', [UsersController::class, 'update']);
+	$router->post('/users/{id}/reset-link', [UsersController::class, 'generateResetLink']);
+	$router->delete('/users/{id}', [UsersController::class, 'destroy']);
+
 
     // ---------- Медиа ----------
     $router->delete('/media/{type}/{filename}', [MediaController::class, 'delete']);
@@ -110,6 +123,8 @@ $router->group('/api/v1', function (Router $router) {
     $router->post('/music-tracks/{id}/upload/minus', [MusicTracksController::class, 'uploadMinus']);
     $router->post('/music-tracks/{id}/upload/subtitles', [MusicTracksController::class, 'uploadSubtitles']);
     $router->post('/music-tracks/{id}/midi/recut', [MusicTracksController::class, 'recutMidi']);
+    $router->post('/music-tracks/{id}/publish', [MusicTracksController::class, 'publish']);
+
 
     // ---------- Фильмы ----------
     $router->get('/movies', [MoviesController::class, 'index']);
@@ -123,8 +138,9 @@ $router->group('/api/v1', function (Router $router) {
     $router->delete('/movies/{id}/video', [MoviesController::class, 'deleteVideo']);
     $router->post('/movies/{id}/cut-video', [MoviesController::class, 'cutVideoServer']);
     $router->get('/movies/{id}/cut-status', [MoviesController::class, 'cutVideoStatus']);
-
     $router->post('/movies/{id}/upload/screenshot', [MoviesController::class, 'uploadScreenshot']);
+    $router->post('/movies/{id}/publish', [MoviesController::class, 'publish']);
+
 
 
     // ---------- Вопросы квиза ----------
@@ -138,6 +154,10 @@ $router->group('/api/v1', function (Router $router) {
 
     $router->post('/quiz-sessions/{id}/upload-bg', [QuizController::class, 'uploadBackground']);
     $router->post('/quiz-sessions/{id}/upload-victory', [QuizController::class, 'uploadVictoryMedia']);
+    $router->post('/quiz-sessions/{id}/upload-bg-music', [QuizController::class, 'uploadBackgroundMusic']);
+    $router->delete('/quiz-sessions/{id}/bg-music', [QuizController::class, 'deleteBackgroundMusic']);
+
+	
 
 
     // ---------- Сессии квиза ----------

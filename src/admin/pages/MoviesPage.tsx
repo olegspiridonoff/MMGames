@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { api } from '../../shared/utils/api';
+import { useAuth } from '../hooks/useAuth';
 
 interface Theme {
   id: number;
@@ -18,6 +19,9 @@ interface Movie {
   screenshot_path?: string;
   has_quiz_questions: number;
   has_lotto_entry: number;
+  created_by_user_id?: number | null;
+  is_public?: number;
+  author_name?: string | null;
 }
 
 export default function MoviesPage() {
@@ -27,7 +31,7 @@ export default function MoviesPage() {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [selectedTheme, setSelectedTheme] = useState<string>('');
-
+  const { isAdmin, user } = useAuth();
   const [showCreate, setShowCreate] = useState(false);
   const [newTitle, setNewTitle] = useState('');
   const [newDirector, setNewDirector] = useState('');
@@ -58,6 +62,16 @@ export default function MoviesPage() {
   useEffect(() => {
     loadData();
   }, [selectedTheme]);
+  
+  const handlePublish = async (id: number, title: string) => {
+    if (!confirm(`Перенести фильм «${title}» в общий пул для всех ведущих?`)) return;
+    try {
+      await api.post<any>(`/movies/${id}/publish`);
+      setMovies((prev) => prev.map((m) => (m.id === id ? { ...m, is_public: 1 } : m)));
+    } catch (err: any) {
+      alert(err.message || 'Ошибка публикации');
+    }
+  };
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -213,30 +227,43 @@ export default function MoviesPage() {
                     <td className="text-sm text-gray-500">{movie.release_year || '—'}</td>
                     <td>
                       <div className="flex flex-wrap gap-1.5">
+                        {Number(movie.is_public ?? 1) === 0 && (
+                          <span className="badge bg-purple-100 text-purple-800">
+                            🔒 Личный{movie.author_name ? ` (${movie.author_name})` : ''}
+                          </span>
+                        )}
                         {movie.video_clip_path ? (
                           <span className="badge-success">MP4</span>
                         ) : (
                           <span className="badge-warning">Нет видео</span>
                         )}
-                        {movie.screenshot_path ? (
-                          <span className="badge-info">Кадр</span>
-                        ) : null}
-                        {movie.has_quiz_questions ? (
-                          <span className="badge-info">Киноквиз</span>
-                        ) : null}
+                        {movie.screenshot_path ? <span className="badge-info">Кадр</span> : null}
+                        {movie.has_quiz_questions ? <span className="badge-info">Киноквиз</span> : null}
                       </div>
                     </td>
                     <td className="text-right space-x-2">
+                      {isAdmin && Number(movie.is_public ?? 1) === 0 && (
+                        <button
+                          type="button"
+                          onClick={() => handlePublish(movie.id, movie.title)}
+                          className="btn-success btn-sm"
+                        >
+                          🌐 В общий пул
+                        </button>
+                      )}
                       <Link to={`/admin/movies/${movie.id}`} className="btn-secondary btn-sm">
-                        Настроить
+                        {isAdmin || Number(movie.created_by_user_id) === user?.userId ? 'Настроить' : 'Просмотр'}
                       </Link>
-                      <button
-                        onClick={() => handleDelete(movie.id, movie.title)}
-                        className="btn-danger btn-sm"
-                      >
-                        Удалить
-                      </button>
+                      {(isAdmin || (Number(movie.is_public ?? 1) === 0 && Number(movie.created_by_user_id) === user?.userId)) && (
+                        <button
+                          onClick={() => handleDelete(movie.id, movie.title)}
+                          className="btn-danger btn-sm"
+                        >
+                          Удалить
+                        </button>
+                      )}
                     </td>
+
                   </tr>
                 ))}
               </tbody>

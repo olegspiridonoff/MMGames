@@ -1,87 +1,107 @@
-/**
- * useAuth — хук для управления авторизацией.
- */
-
 import { useState, useEffect, useCallback } from 'react';
-import { api, getToken, setToken, removeToken, isAuthenticated } from '@/shared/utils/api';
+import { api, setToken, removeToken, getToken } from '../../shared/utils/api';
 
-interface AuthState {
-  isAuthenticated: boolean;
-  isLoading: boolean;
-  role: string | null;
+export interface AuthUser {
+  role: 'admin' | 'host';
+  userId: number;
+  login: string;
+  displayName: string;
 }
 
-interface LoginResult {
-  success: boolean;
-  error?: string;
-}
+const USER_META_KEY = 'auth_user_meta';
 
 export function useAuth() {
-  const [state, setState] = useState<AuthState>({
-    isAuthenticated: isAuthenticated(),
-    isLoading: true,
-    role: null,
-  });
-
-  // Проверяем токен при монтировании
-  useEffect(() => {
-    const checkAuth = async () => {
-      const token = getToken();
-      
-      if (!token) {
-        setState({ isAuthenticated: false, isLoading: false, role: null });
-        return;
-      }
-
-      try {
-        const response = await api.get<{ valid: boolean; role: string }>('/auth/check');
-        
-        if (response.data.valid) {
-          setState({
-            isAuthenticated: true,
-            isLoading: false,
-            role: response.data.role,
-          });
-        } else {
-          removeToken();
-          setState({ isAuthenticated: false, isLoading: false, role: null });
-        }
-      } catch {
-        removeToken();
-        setState({ isAuthenticated: false, isLoading: false, role: null });
-      }
-    };
-
-    checkAuth();
-  }, []);
-
-  // Вход по паролю
-  const login = useCallback(async (password: string): Promise<LoginResult> => {
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(!!getToken());
+  const [user, setUser] = useState<AuthUser | null>(() => {
     try {
-      const response = await api.post<{ token: string; role: string }>('/auth/login', { password });
-      
-      setToken(response.data.token);
-      setState({
-        isAuthenticated: true,
-        isLoading: false,
-        role: response.data.role,
-      });
-      
-      return { success: true };
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Ошибка входа';
-      return { success: false, error: message };
+      const raw = localStorage.getItem(USER_META_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [isLoading, setIsLoading] = useState<boolean>(true);
+
+  const checkAuth = useCallback(async () => {
+    const token = getToken();
+    if (!token) {
+      setIsAuthenticated(false);
+      setUser(null);
+      setIsLoading(false);
+      return;
+    }
+
+    try {
+      const res = await api.get<any>('/auth/check');
+      if (res.data?.valid) {
+        const meta: AuthUser = {
+          role: res.data.role === 'host' ? 'host' : 'admin',
+          userId: Number(res.data.user_id || 0),
+          login: res.data.login || 'admin',
+          displayName: res.data.display_name || 'Администратор',
+        };
+        localStorage.setItem(USER_META_KEY, JSON.stringify(meta));
+        setUser(meta);
+        setIsAuthenticated(true);
+      } else {
+        removeToken();
+        localStorage.removeItem(USER_META_KEY);
+        setUser(null);
+        setIsAuthenticated(false);
+      }
+    } catch {
+      removeToken();
+      localStorage.removeItem(USER_META_KEY);
+      setUser(null);
+      setIsAuthenticated(false);
+    } finally {
+      setIsLoading(false);
     }
   }, []);
 
-  // Выход
-  const logout = useCallback(() => {
+  useEffect(() => {
+    checkAuth();
+  }, [checkAuth]);
+
+  const login = async (password: string, loginInput: string = '') => {
+    try {
+      const res = await api.post<any>('/auth/login', {
+        login: loginInput,
+        password,
+      });
+      if (res.data?.token) {
+        setToken(res.data.token);
+        const meta: AuthUser = {
+          role: res.data.role === 'host' ? 'host' : 'admin',
+          userId: Number(res.data.user_id || 0),
+          login: res.data.login || 'admin',
+          displayName: res.data.display_name || 'Администратор',
+        };
+        localStorage.setItem(USER_META_KEY, JSON.stringify(meta));
+        setUser(meta);
+        setIsAuthenticated(true);
+        return { success: true };
+      }
+      return { success: false, error: 'Не удалось получить токен' };
+    } catch (err: any) {
+      return { success: false, error: err.message || 'Ошибка авторизации' };
+    }
+  };
+
+  const logout = () => {
     removeToken();
-    setState({ isAuthenticated: false, isLoading: false, role: null });
-  }, []);
+    localStorage.removeItem(USER_META_KEY);
+    setUser(null);
+    setIsAuthenticated(false);
+  };
 
   return {
-    ...state,
+    isAuthenticated,
+    isLoading,
+    user,
+    role: user?.role ?? null,
+    isAdmin: user?.role !== 'host',
+    isHost: user?.role === 'host',
     login,
     logout,
   };

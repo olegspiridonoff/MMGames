@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { api, getToken } from '../../shared/utils/api';
-
+import { useAuth } from '../hooks/useAuth';
 
 interface Theme {
   id: number;
@@ -26,6 +26,9 @@ interface MovieQuestion {
   media_type?: 'none' | 'image' | 'video';
   media_path?: string | null;
   auto_play_clip?: number | boolean;
+  created_by_user_id?: number | null;
+  is_public?: number;
+  author_name?: string | null;
 }
 
 function secondsToHms(totalSeconds: number): string {
@@ -49,6 +52,8 @@ function hmsToSeconds(value: string): number {
 
 export default function MovieEditPage() {
   const { id } = useParams<{ id: string }>();
+  const { isHost } = useAuth();
+  const [canEdit, setCanEdit] = useState(true);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
@@ -190,6 +195,7 @@ export default function MovieEditPage() {
         api.get<any>('/themes'),
       ]);
       const m = movieRes.data;
+      setCanEdit(m.can_edit === undefined ? true : Boolean(m.can_edit));
       setTitle(m.title || '');
       setDirector(m.director || '');
       setMainCast(m.main_cast || '');
@@ -650,7 +656,11 @@ export default function MovieEditPage() {
           {title} {releaseYear ? `(${releaseYear})` : ''}
         </h1>
       </div>
-
+      {!canEdit && (
+        <div className="p-3 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 text-sm">
+          🔒 Этот фильм находится в общем пуле и открыт в режиме только для просмотра. Вы можете использовать его вопросы в своих играх.
+        </div>
+      )}
       {/* 1. Метаданные и тематики */}
       <form onSubmit={handleSaveMeta} className="card p-6 space-y-4">
         <h2 className="text-lg font-semibold">1. Основная информация и тематики</h2>
@@ -700,372 +710,392 @@ export default function MovieEditPage() {
           </div>
         </div>
 
-        <div className="pt-2">
-          <button type="submit" disabled={saving} className="btn-primary">
-            {saving ? 'Сохранение...' : 'Сохранить информацию'}
-          </button>
-        </div>
+        {canEdit && (
+          <div className="pt-2">
+            <button type="submit" disabled={saving} className="btn-primary">
+              {saving ? 'Сохранение...' : 'Сохранить информацию'}
+            </button>
+          </div>
+        )}
       </form>
 
       {/* 2. Видеоотрывок, встроенный обрезчик и кадр фильма */}
       <div className="card p-6 space-y-5">
-        <h2 className="text-lg font-semibold">2. Видеоотрывок и кадр фильма</h2>
+        <h2 className="text-lg font-semibold">
+          {isHost ? '2. Кадр / постер фильма' : '2. Видеоотрывок и кадр фильма'}
+        </h2>
 
-        <div className="p-4 rounded-xl bg-indigo-50/70 border border-indigo-200 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="font-semibold text-indigo-950">✂️ Встроенный обрезчик фрагмента из целого фильма</h3>
-              <p className="text-xs text-indigo-700">
-                Формат таймкодов: ЧЧ:ММ:СС (например, 00:42:15)
-              </p>
-            </div>
-            <div className="inline-flex rounded-lg bg-indigo-200/70 p-0.5 text-xs font-semibold">
-              <button
-                type="button"
-                onClick={() => setCutterMode('browser')}
-                className={`px-3 py-1.5 rounded-md ${cutterMode === 'browser' ? 'bg-white text-indigo-900 shadow-sm' : 'text-indigo-800'}`}
-              >
-                В браузере (MP4/WebM)
-              </button>
-              <button
-                type="button"
-                onClick={handleOpenFfmpegTab}
-                className={`px-3 py-1.5 rounded-md ${cutterMode === 'ffmpeg' ? 'bg-white text-indigo-900 shadow-sm' : 'text-indigo-800'}`}
-              >
-                FFmpeg на сервере (AVI/MKV)
-              </button>
-            </div>
+        {isHost && (
+          <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 px-3 py-2 rounded-lg">
+            ℹ️ Для учётной записи ведущего загрузка и нарезка видеофайлов отключены. Вы можете загрузить кадр/постер фильма.
           </div>
+        )}
 
-          {cutterMode === 'browser' ? (
-            <div className="space-y-3">
-              <label className="btn-primary btn-sm cursor-pointer inline-block">
-                📂 Открыть файл фильма с компьютера
-                <input
-                  type="file"
-                  accept="video/*"
-                  className="hidden"
-                  disabled={isCutting}
-                  onChange={handleSelectSourceMovie}
-                />
-              </label>
-
-              {sourceVideoUrl && (
-                <div className="space-y-3 pt-1">
-                  <div className="text-xs font-medium text-gray-700">Файл: {sourceFileName}</div>
-                  <video
-                    ref={cutterVideoRef}
-                    src={sourceVideoUrl}
-                    controls
-                    className="w-full max-h-72 rounded-lg bg-black border"
-                  />
-
-                  <div className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
-                    <div>
-                      <label className="label text-xs">Начало (ЧЧ:ММ:СС)</label>
-                      <div className="flex gap-1">
-                        <input
-                          type="text"
-                          className="input py-1.5 text-sm font-mono bg-white"
-                          placeholder="00:00:00"
-                          value={cutStartStr}
-                          onChange={(e) => setCutStartStr(e.target.value)}
-                        />
-                        <button type="button" onClick={markCutStart} className="btn-secondary btn-sm shrink-0">
-                          [ Старт
-                        </button>
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className="label text-xs">Конец (ЧЧ:ММ:СС)</label>
-                      <div className="flex gap-1">
-                        <input
-                          type="text"
-                          className="input py-1.5 text-sm font-mono bg-white"
-                          placeholder="00:00:15"
-                          value={cutEndStr}
-                          onChange={(e) => setCutEndStr(e.target.value)}
-                        />
-                        <button type="button" onClick={markCutEnd} className="btn-secondary btn-sm shrink-0">
-                          Конец ]
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="md:col-span-2">
-                      <button
-                        type="button"
-                        disabled={isCutting}
-                        onClick={() => handleCutAndUpload(null)}
-                        className="btn-success w-full py-2 text-sm"
-                      >
-                        {isCutting
-                          ? `Запись фрагмента... ${cutProgress}%`
-                          : `✂️ Отрезать (${secondsToHms(cutDurationSec)}) и сохранить`}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              )}
+        {/* Встроенный обрезчик видео — только для администратора */}
+        {!isHost && canEdit && (
+          <div className="p-4 rounded-xl bg-indigo-50/70 border border-indigo-200 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="font-semibold text-indigo-950">✂️ Встроенный обрезчик фрагмента из целого фильма</h3>
+                <p className="text-xs text-indigo-700">
+                  Формат таймкодов: ЧЧ:ММ:СС (например, 00:42:15)
+                </p>
+              </div>
+              <div className="inline-flex rounded-lg bg-indigo-200/70 p-0.5 text-xs font-semibold">
+                <button
+                  type="button"
+                  onClick={() => setCutterMode('browser')}
+                  className={`px-3 py-1.5 rounded-md ${cutterMode === 'browser' ? 'bg-white text-indigo-900 shadow-sm' : 'text-indigo-800'}`}
+                >
+                  В браузере (MP4/WebM)
+                </button>
+                <button
+                  type="button"
+                  onClick={handleOpenFfmpegTab}
+                  className={`px-3 py-1.5 rounded-md ${cutterMode === 'ffmpeg' ? 'bg-white text-indigo-900 shadow-sm' : 'text-indigo-800'}`}
+                >
+                  FFmpeg на сервере (AVI/MKV)
+                </button>
+              </div>
             </div>
-          ) : (
-            <div className="space-y-3 pt-1">
-              <div className="bg-white rounded-lg border p-3 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2">
-                  <div className="text-xs font-mono text-gray-600 flex items-center gap-1 flex-wrap">
-                    <button
-                      type="button"
-                      onClick={() => loadServerLibrary('')}
-                      className="text-blue-600 hover:underline font-semibold"
-                    >
-                      📁 Корень
-                    </button>
-                    {libCurrentDir &&
-                      libCurrentDir.split('/').map((seg, i, arr) => {
-                        const sub = arr.slice(0, i + 1).join('/');
-                        return (
-                          <React.Fragment key={sub}>
-                            <span>/</span>
-                            <button
-                              type="button"
-                              onClick={() => loadServerLibrary(sub)}
-                              className="text-blue-600 hover:underline"
-                            >
-                              {seg}
-                            </button>
-                          </React.Fragment>
-                        );
-                      })}
-                  </div>
-                  <div className="flex gap-1.5">
-                    {libCurrentDir && (
-                      <button type="button" onClick={handleLibGoUp} className="btn-secondary btn-sm text-xs">
-                        ⬆ Наверх
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => loadServerLibrary(libCurrentDir)}
-                      className="btn-secondary btn-sm text-xs"
-                    >
-                      ↻ Обновить
-                    </button>
-                  </div>
-                </div>
 
-                {libLoading ? (
-                  <div className="py-4 text-center text-xs text-gray-500">Чтение папки...</div>
-                ) : libError ? (
-                  <div className="py-3 text-xs text-red-600">{libError}</div>
-                ) : (
-                  <div className="max-h-52 overflow-y-auto divide-y text-sm">
-                    {libFolders.map((f) => (
-                      <div
-                        key={f.rel_path}
-                        onClick={() => loadServerLibrary(f.rel_path)}
-                        className="py-1.5 px-2 hover:bg-indigo-50 cursor-pointer flex items-center gap-2 font-medium text-gray-800"
-                      >
-                        <span>📁</span>
-                        <span>{f.name}</span>
-                      </div>
-                    ))}
-                    {libFiles.map((file) => {
-                      const selected = serverSourcePath === file.full_path;
-                      return (
-                        <div
-                          key={file.full_path}
-                          onClick={() => handleSelectServerFile(file.full_path)}
-                          className={`py-1.5 px-2 cursor-pointer flex items-center justify-between gap-2 ${
-                            selected ? 'bg-green-100 text-green-900 font-semibold' : 'hover:bg-gray-50 text-gray-700'
-                          }`}
-                        >
-                          <div className="flex items-center gap-2 min-w-0">
-                            <span>🎬</span>
-                            <span className="truncate">{file.name}</span>
-                          </div>
-                          <span className="text-xs text-gray-400 shrink-0">{file.size_mb} МБ</span>
+            {cutterMode === 'browser' ? (
+              <div className="space-y-3">
+                <label className="btn-primary btn-sm cursor-pointer inline-block">
+                  📂 Открыть файл фильма с компьютера
+                  <input
+                    type="file"
+                    accept="video/*"
+                    className="hidden"
+                    disabled={isCutting}
+                    onChange={handleSelectSourceMovie}
+                  />
+                </label>
+
+                {sourceVideoUrl && (
+                  <div className="space-y-3 pt-1">
+                    <div className="text-xs font-medium text-gray-700">Файл: {sourceFileName}</div>
+                    <video
+                      ref={cutterVideoRef}
+                      src={sourceVideoUrl}
+                      controls
+                      className="w-full max-h-72 rounded-lg bg-black border"
+                    />
+
+                    <div className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
+                      <div>
+                        <label className="label text-xs">Начало (ЧЧ:ММ:СС)</label>
+                        <div className="flex gap-1">
+                          <input
+                            type="text"
+                            className="input py-1.5 text-sm font-mono bg-white"
+                            placeholder="00:00:00"
+                            value={cutStartStr}
+                            onChange={(e) => setCutStartStr(e.target.value)}
+                          />
+                          <button type="button" onClick={markCutStart} className="btn-secondary btn-sm shrink-0">
+                            [ Старт
+                          </button>
                         </div>
-                      );
-                    })}
-                    {libFolders.length === 0 && libFiles.length === 0 && (
-                      <div className="py-4 text-center text-xs text-gray-400">В этой папке нет видеофайлов</div>
-                    )}
+                      </div>
+
+                      <div>
+                        <label className="label text-xs">Конец (ЧЧ:ММ:СС)</label>
+                        <div className="flex gap-1">
+                          <input
+                            type="text"
+                            className="input py-1.5 text-sm font-mono bg-white"
+                            placeholder="00:00:15"
+                            value={cutEndStr}
+                            onChange={(e) => setCutEndStr(e.target.value)}
+                          />
+                          <button type="button" onClick={markCutEnd} className="btn-secondary btn-sm shrink-0">
+                            Конец ]
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="md:col-span-2">
+                        <button
+                          type="button"
+                          disabled={isCutting}
+                          onClick={() => handleCutAndUpload(null)}
+                          className="btn-success w-full py-2 text-sm"
+                        >
+                          {isCutting
+                            ? `Запись фрагмента... ${cutProgress}%`
+                            : `✂️ Отрезать (${secondsToHms(cutDurationSec)}) и сохранить`}
+                        </button>
+                      </div>
+                    </div>
                   </div>
                 )}
               </div>
-
-               {serverSourcePath && (
-                <div className="bg-gray-900 text-white p-3.5 rounded-xl space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-mono text-green-400 truncate">
-                      🎬 {serverSourcePath}
-                    </span>
-                    <span className="text-xs text-gray-400 shrink-0">
-                      Клик по видео — пауза/пуск
-                    </span>
-                  </div>
-
-                  <div className="w-full h-72 bg-black rounded-lg overflow-hidden flex items-center justify-center">
-                    <video
-                      ref={serverVideoRef}
-                      key={`${serverSourcePath}_${serverStreamOffset}`}
-                      src={`/api/v1/movies/library/stream?path=${encodeURIComponent(serverSourcePath)}&start=${serverStreamOffset}&token=${encodeURIComponent(getToken() || '')}`}
-                      autoPlay
-                      onClick={() => {
-                        const v = serverVideoRef.current;
-                        if (!v) return;
-                        if (v.paused) v.play();
-                        else v.pause();
-                      }}
-                      onTimeUpdate={() => {
-                        const localSec = serverVideoRef.current?.currentTime || 0;
-                        setServerCurrentTime(serverStreamOffset + localSec);
-                      }}
-                      className="w-full h-full object-contain cursor-pointer"
-                    />
-                  </div>
-
-                  <div className="space-y-2 bg-black/40 p-2.5 rounded-lg">
-                    <div className="flex justify-between text-xs font-mono">
-                      <span className="text-amber-300 font-bold">
-                        Позиция: {secondsToHms(serverCurrentTime)}
-                      </span>
-                      <span className="text-gray-300">
-                        Всего: {serverDuration > 0 ? secondsToHms(serverDuration) : '—'}
-                      </span>
+            ) : (
+              <div className="space-y-3 pt-1">
+                <div className="bg-white rounded-lg border p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2">
+                    <div className="text-xs font-mono text-gray-600 flex items-center gap-1 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={() => loadServerLibrary('')}
+                        className="text-blue-600 hover:underline font-semibold"
+                      >
+                        📁 Корень
+                      </button>
+                      {libCurrentDir &&
+                        libCurrentDir.split('/').map((seg, i, arr) => {
+                          const sub = arr.slice(0, i + 1).join('/');
+                          return (
+                            <React.Fragment key={sub}>
+                              <span>/</span>
+                              <button
+                                type="button"
+                                onClick={() => loadServerLibrary(sub)}
+                                className="text-blue-600 hover:underline"
+                              >
+                                {seg}
+                              </button>
+                            </React.Fragment>
+                          );
+                        })}
                     </div>
-
-                    <input
-                      type="range"
-                      min={0}
-                      max={serverDuration > 0 ? Math.floor(serverDuration) : 10800}
-                      value={Math.min(
-                        serverDuration > 0 ? Math.floor(serverDuration) : 10800,
-                        Math.floor(serverCurrentTime)
+                    <div className="flex gap-1.5">
+                      {libCurrentDir && (
+                        <button type="button" onClick={handleLibGoUp} className="btn-secondary btn-sm text-xs">
+                          ⬆ Наверх
+                        </button>
                       )}
-                      onChange={handleServerSeek}
-                      className="w-full accent-indigo-500 cursor-pointer h-2"
-                    />
+                      <button
+                        type="button"
+                        onClick={() => loadServerLibrary(libCurrentDir)}
+                        className="btn-secondary btn-sm text-xs"
+                      >
+                        ↻ Обновить
+                      </button>
+                    </div>
+                  </div>
 
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                      <div className="flex flex-wrap gap-1.5">
-                        {[-60, -10, 10, 60, 300].map((delta) => (
-                          <button
-                            key={delta}
-                            type="button"
-                            onClick={() => {
-                              const maxSec = serverDuration > 0 ? serverDuration : 36000;
-                              const next = Math.max(0, Math.min(maxSec, Math.floor(serverCurrentTime + delta)));
-                              setServerStreamOffset(next);
-                              setServerCurrentTime(next);
-                            }}
-                            className="px-2 py-1 rounded bg-white/10 hover:bg-white/20 text-xs font-mono"
+                  {libLoading ? (
+                    <div className="py-4 text-center text-xs text-gray-500">Чтение папки...</div>
+                  ) : libError ? (
+                    <div className="py-3 text-xs text-red-600">{libError}</div>
+                  ) : (
+                    <div className="max-h-52 overflow-y-auto divide-y text-sm">
+                      {libFolders.map((f) => (
+                        <div
+                          key={f.rel_path}
+                          onClick={() => loadServerLibrary(f.rel_path)}
+                          className="py-1.5 px-2 hover:bg-indigo-50 cursor-pointer flex items-center gap-2 font-medium text-gray-800"
+                        >
+                          <span>📁</span>
+                          <span>{f.name}</span>
+                        </div>
+                      ))}
+                      {libFiles.map((file) => {
+                        const selected = serverSourcePath === file.full_path;
+                        return (
+                          <div
+                            key={file.full_path}
+                            onClick={() => handleSelectServerFile(file.full_path)}
+                            className={`py-1.5 px-2 cursor-pointer flex items-center justify-between gap-2 ${
+                              selected ? 'bg-green-100 text-green-900 font-semibold' : 'hover:bg-gray-50 text-gray-700'
+                            }`}
                           >
-                            {delta > 0 ? `+${delta >= 60 ? `${delta / 60}м` : `${delta}с`}` : `${delta <= -60 ? `${delta / 60}м` : `${delta}с`}`}
-                          </button>
-                        ))}
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span>🎬</span>
+                              <span className="truncate">{file.name}</span>
+                            </div>
+                            <span className="text-xs text-gray-400 shrink-0">{file.size_mb} МБ</span>
+                          </div>
+                        );
+                      })}
+                      {libFolders.length === 0 && libFiles.length === 0 && (
+                        <div className="py-4 text-center text-xs text-gray-400">В этой папке нет видеофайлов</div>
+                      )}
+                    </div>
+                  )}
+                </div>
+                {serverSourcePath && (
+                  <div className="bg-gray-900 text-white p-3.5 rounded-xl space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-mono text-green-400 truncate">
+                        🎬 {serverSourcePath}
+                      </span>
+                      <span className="text-xs text-gray-400 shrink-0">
+                        Клик по видео — пауза/пуск
+                      </span>
+                    </div>
+
+                    <div className="w-full h-72 bg-black rounded-lg overflow-hidden flex items-center justify-center">
+                      <video
+                        ref={serverVideoRef}
+                        key={`${serverSourcePath}_${serverStreamOffset}`}
+                        src={`/api/v1/movies/library/stream?path=${encodeURIComponent(serverSourcePath)}&start=${serverStreamOffset}&token=${encodeURIComponent(getToken() || '')}`}
+                        autoPlay
+                        onClick={() => {
+                          const v = serverVideoRef.current;
+                          if (!v) return;
+                          if (v.paused) v.play();
+                          else v.pause();
+                        }}
+                        onTimeUpdate={() => {
+                          const localSec = serverVideoRef.current?.currentTime || 0;
+                          setServerCurrentTime(serverStreamOffset + localSec);
+                        }}
+                        className="w-full h-full object-contain cursor-pointer"
+                      />
+                    </div>
+
+                    <div className="space-y-2 bg-black/40 p-2.5 rounded-lg">
+                      <div className="flex justify-between text-xs font-mono">
+                        <span className="text-amber-300 font-bold">
+                          Позиция: {secondsToHms(serverCurrentTime)}
+                        </span>
+                        <span className="text-gray-300">
+                          Всего: {serverDuration > 0 ? secondsToHms(serverDuration) : '—'}
+                        </span>
                       </div>
 
-                      <div className="flex flex-wrap gap-2">
-                        <button type="button" onClick={markServerCutStart} className="btn-secondary btn-sm text-xs">
-                          [ Старт ({secondsToHms(serverCurrentTime)})
-                        </button>
-                        <button type="button" onClick={markServerCutEnd} className="btn-secondary btn-sm text-xs">
-                          Конец ({secondsToHms(serverCurrentTime)}) ]
-                        </button>
+                      <input
+                        type="range"
+                        min={0}
+                        max={serverDuration > 0 ? Math.floor(serverDuration) : 10800}
+                        value={Math.min(
+                          serverDuration > 0 ? Math.floor(serverDuration) : 10800,
+                          Math.floor(serverCurrentTime)
+                        )}
+                        onChange={handleServerSeek}
+                        className="w-full accent-indigo-500 cursor-pointer h-2"
+                      />
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <div className="flex flex-wrap gap-1.5">
+                          {[-60, -10, 10, 60, 300].map((delta) => (
+                            <button
+                              key={delta}
+                              type="button"
+                              onClick={() => {
+                                const maxSec = serverDuration > 0 ? serverDuration : 36000;
+                                const next = Math.max(0, Math.min(maxSec, Math.floor(serverCurrentTime + delta)));
+                                setServerStreamOffset(next);
+                                setServerCurrentTime(next);
+                              }}
+                              className="px-2 py-1 rounded bg-white/10 hover:bg-white/20 text-xs font-mono"
+                            >
+                              {delta > 0 ? `+${delta >= 60 ? `${delta / 60}м` : `${delta}с`}` : `${delta <= -60 ? `${delta / 60}м` : `${delta}с`}`}
+                            </button>
+                          ))}
+                        </div>
+
+                        <div className="flex flex-wrap gap-2">
+                          <button type="button" onClick={markServerCutStart} className="btn-secondary btn-sm text-xs">
+                            [ Старт ({secondsToHms(serverCurrentTime)})
+                          </button>
+                          <button type="button" onClick={markServerCutEnd} className="btn-secondary btn-sm text-xs">
+                            Конец ({secondsToHms(serverCurrentTime)}) ]
+                          </button>
+                        </div>
                       </div>
                     </div>
                   </div>
-                </div>
-              )}
+                )}
 
-
-              <div className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
-                <div>
-                  <label className="label text-xs">Начало (ЧЧ:ММ:СС)</label>
-                  <input
-                    type="text"
-                    className="input py-1.5 text-sm font-mono bg-white"
-                    placeholder="00:15:20"
-                    value={cutStartStr}
-                    onChange={(e) => setCutStartStr(e.target.value)}
-                  />
-                </div>
-                <div>
-                  <label className="label text-xs">Конец (ЧЧ:ММ:СС)</label>
-                  <input
-                    type="text"
-                    className="input py-1.5 text-sm font-mono bg-white"
-                    placeholder="00:15:45"
-                    value={cutEndStr}
-                    onChange={(e) => setCutEndStr(e.target.value)}
-                  />
-                </div>
-                <div className="md:col-span-2">
-                  <button
-                    type="button"
-                    disabled={isCutting || !serverSourcePath}
-                    onClick={handleCutViaServerFfmpeg}
-                    className="btn-success w-full py-2 text-sm"
-                  >
-                    {isCutting ? 'Нарезка через FFmpeg...' : `✂️ Отрезать (${secondsToHms(cutDurationSec)}) на сервере`}
-                  </button>
+                <div className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
+                  <div>
+                    <label className="label text-xs">Начало (ЧЧ:ММ:СС)</label>
+                    <input
+                      type="text"
+                      className="input py-1.5 text-sm font-mono bg-white"
+                      placeholder="00:15:20"
+                      value={cutStartStr}
+                      onChange={(e) => setCutStartStr(e.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <label className="label text-xs">Конец (ЧЧ:ММ:СС)</label>
+                    <input
+                      type="text"
+                      className="input py-1.5 text-sm font-mono bg-white"
+                      placeholder="00:15:45"
+                      value={cutEndStr}
+                      onChange={(e) => setCutEndStr(e.target.value)}
+                    />
+                  </div>
+                  <div className="md:col-span-2">
+                    <button
+                      type="button"
+                      disabled={isCutting || !serverSourcePath}
+                      onClick={handleCutViaServerFfmpeg}
+                      className="btn-success w-full py-2 text-sm"
+                    >
+                      {isCutting ? 'Нарезка в фоне...' : `✂️ Отрезать (${secondsToHms(cutDurationSec)}) на сервере`}
+                    </button>
+                  </div>
                 </div>
               </div>
+            )}
+          </div>
+        )}
+
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-2">
+          {(videoClipPath || (!isHost && canEdit)) && (
+            <div className="space-y-3">
+              <div className="text-sm font-medium text-gray-700">Сохранённый видеофрагмент фильма</div>
+              {videoClipPath && (
+                <video controls src={videoClipPath} className="w-full max-h-48 rounded-lg border bg-black" />
+              )}
+              {!isHost && canEdit && (
+                <div className="flex flex-wrap gap-2">
+                  <label className="btn-secondary cursor-pointer inline-block">
+                    {uploadingVideo ? 'Загрузка...' : videoClipPath ? 'Заменить файл' : 'Загрузить MP4/WebM'}
+                    <input
+                      type="file"
+                      accept=".mp4,.webm,video/mp4,video/webm"
+                      className="hidden"
+                      onChange={handleUploadVideo}
+                      disabled={uploadingVideo}
+                    />
+                  </label>
+                  {videoClipPath && (
+                    <button
+                      type="button"
+                      onClick={handleDeleteMovieVideo}
+                      disabled={uploadingVideo}
+                      className="btn-danger"
+                    >
+                      🗑 Удалить видеофрагмент
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-2">
-          <div className="space-y-3">
-            <div className="text-sm font-medium text-gray-700">Сохранённый видеофрагмент фильма</div>
-            {videoClipPath && (
-              <video controls src={videoClipPath} className="w-full max-h-48 rounded-lg border bg-black" />
-            )}
-            <div className="flex flex-wrap gap-2">
-              <label className="btn-secondary cursor-pointer inline-block">
-                {uploadingVideo ? 'Загрузка...' : videoClipPath ? 'Заменить файл' : 'Загрузить MP4/WebM'}
-                <input
-                  type="file"
-                  accept=".mp4,.webm,video/mp4,video/webm"
-                  className="hidden"
-                  onChange={handleUploadVideo}
-                  disabled={uploadingVideo}
-                />
-              </label>
-              {videoClipPath && (
-                <button
-                  type="button"
-                  onClick={handleDeleteMovieVideo}
-                  disabled={uploadingVideo}
-                  className="btn-danger"
-                >
-                  🗑 Удалить видеофрагмент
-                </button>
-              )}
-            </div>
-          </div>
-
           <div className="space-y-3">
             <div className="text-sm font-medium text-gray-700">Кадр / постер фильма (.jpg/.png)</div>
-            {screenshotPath && (
+            {screenshotPath ? (
               <img src={screenshotPath} alt="Кадр" className="max-h-48 rounded-lg border object-contain bg-gray-50" />
+            ) : (
+              <div className="text-xs text-gray-400">Кадр пока не загружен</div>
             )}
-            <label className="btn-secondary cursor-pointer inline-block">
-              {uploadingPoster ? 'Загрузка...' : screenshotPath ? 'Заменить кадр' : 'Загрузить кадр'}
-              <input
-                type="file"
-                accept=".jpg,.jpeg,.png,image/jpeg,image/png"
-                className="hidden"
-                onChange={handleUploadPoster}
-                disabled={uploadingPoster}
-              />
-            </label>
+            {canEdit && (
+              <label className="btn-secondary cursor-pointer inline-block">
+                {uploadingPoster ? 'Загрузка...' : screenshotPath ? 'Заменить кадр' : 'Загрузить кадр'}
+                <input
+                  type="file"
+                  accept=".jpg,.jpeg,.png,image/jpeg,image/png"
+                  className="hidden"
+                  onChange={handleUploadPoster}
+                  disabled={uploadingPoster}
+                />
+              </label>
+            )}
           </div>
         </div>
       </div>
+
       {/* 3. Вопросы для Киноквиза */}
       <div className="card p-6 space-y-4">
         <h2 className="text-lg font-semibold">3. Вопросы для Киноквиза ({questions.length})</h2>
