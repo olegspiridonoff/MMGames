@@ -648,19 +648,33 @@ export default function MovieEditPage() {
 
   return (
     <div className="space-y-6 max-w-4xl">
-      <div>
-        <Link to="/admin/movies" className="text-sm text-blue-600 hover:underline">
-          ← Назад к списку фильмов
-        </Link>
-        <h1 className="text-2xl font-bold text-gray-900 mt-1">
-          {title} {releaseYear ? `(${releaseYear})` : ''}
-        </h1>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <Link to="/admin/movies" className="text-sm text-blue-600 hover:underline">
+            ← Назад к списку фильмов
+          </Link>
+          <h1 className="text-2xl font-bold text-gray-900 mt-1">
+            {title} {releaseYear ? `(${releaseYear})` : ''}
+          </h1>
+        </div>
+        {questions.length > 0 && (
+          <a
+            href={`/game/quiz/preview?movieId=${id}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="btn-primary btn-sm"
+          >
+            🎮 Игровой экран ({questions.length} вопр.) ↗
+          </a>
+        )}
       </div>
+
       {!canEdit && (
         <div className="p-3 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 text-sm">
           🔒 Этот фильм находится в общем пуле и открыт в режиме только для просмотра. Вы можете использовать его вопросы в своих играх.
         </div>
       )}
+
       {/* 1. Метаданные и тематики */}
       <form onSubmit={handleSaveMeta} className="card p-6 space-y-4">
         <h2 className="text-lg font-semibold">1. Основная информация и тематики</h2>
@@ -1074,7 +1088,7 @@ export default function MovieEditPage() {
           )}
 
           <div className="space-y-3">
-            <div className="text-sm font-medium text-gray-700">Кадр / постер фильма (.jpg/.png)</div>
+            <div className="text-sm font-medium text-gray-700">Кадр / постер фильма (.jpg/.png/.webp)</div>
             {screenshotPath ? (
               <img src={screenshotPath} alt="Кадр" className="max-h-48 rounded-lg border object-contain bg-gray-50" />
             ) : (
@@ -1085,7 +1099,7 @@ export default function MovieEditPage() {
                 {uploadingPoster ? 'Загрузка...' : screenshotPath ? 'Заменить кадр' : 'Загрузить кадр'}
                 <input
                   type="file"
-                  accept=".jpg,.jpeg,.png,image/jpeg,image/png"
+                  accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
                   className="hidden"
                   onChange={handleUploadPoster}
                   disabled={uploadingPoster}

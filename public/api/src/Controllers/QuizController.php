@@ -633,11 +633,7 @@ class QuizController
 
     /**
      * POST /api/v1/quiz-sessions/{id}/auto-generate
-     * Автогенерация сессии из тематик без дубликатов.
-     */
-    /**
-     * POST /api/v1/quiz-sessions/{id}/auto-generate
-     * Автогенерация сессии из тематик без дубликатов и с учётом прав ведущего.
+     * Автогенерация сессии из тематик без дубликатов вопросов и родительских треков/фильмов.
      */
     public function autoGenerate(Request $request, int $id): void
     {
@@ -665,11 +661,87 @@ class QuizController
         }
 
         $type = $session['type'] === 'movie' ? 'movie' : 'music';
+        $parentCol = $type === 'music' ? 'q.music_track_id' : 'q.movie_id';
 
-        // Удаляем старые раунды
         $db->execute('DELETE FROM quiz_session_rounds WHERE quiz_session_id = :id', [':id' => $id]);
 
         $usedQuestionIds = [];
+        $usedMediaIds = [];
+
+        $fetchRoundQuestions = function (int $limit, bool $excludeMedia) use (
+            $db,
+            $type,
+            $parentCol,
+            $themeIds,
+            $auth,
+            &$usedQuestionIds,
+            &$usedMediaIds
+        ): array {
+            if ($limit <= 0) {
+                return [];
+            }
+
+            $themePlaceholders = implode(',', array_fill(0, count($themeIds), '?'));
+            $sqlParams = $themeIds;
+            $extraSql = '';
+
+            if (!empty($usedQuestionIds)) {
+                $qPlaceholders = implode(',', array_fill(0, count($usedQuestionIds), '?'));
+                $extraSql .= " AND q.id NOT IN ({$qPlaceholders})";
+                $sqlParams = array_merge($sqlParams, $usedQuestionIds);
+            }
+
+            if ($excludeMedia && !empty($usedMediaIds)) {
+                $mPlaceholders = implode(',', array_fill(0, count($usedMediaIds), '?'));
+                $extraSql .= " AND {$parentCol} NOT IN ({$mPlaceholders})";
+                $sqlParams = array_merge($sqlParams, $usedMediaIds);
+            }
+
+            if ($auth['role'] === 'host') {
+                $extraSql .= ' AND (owner_tbl.is_public = 1 OR owner_tbl.created_by_user_id = ?)';
+                $sqlParams[] = $auth['user_id'];
+            }
+
+            $sqlParams[] = $limit;
+
+            if ($type === 'music') {
+                $rows = $db->fetchAll(
+                    "SELECT DISTINCT q.id, q.music_track_id AS media_id
+                     FROM music_track_questions q
+                     JOIN music_tracks owner_tbl ON q.music_track_id = owner_tbl.id
+                     JOIN music_track_themes mtt ON q.music_track_id = mtt.music_track_id
+                     WHERE mtt.theme_id IN ({$themePlaceholders}){$extraSql}
+                     ORDER BY RAND()
+                     LIMIT ?",
+                    $sqlParams
+                );
+            } else {
+                $rows = $db->fetchAll(
+                    "SELECT DISTINCT q.id, q.movie_id AS media_id
+                     FROM movie_questions q
+                     JOIN movies owner_tbl ON q.movie_id = owner_tbl.id
+                     JOIN movie_themes mt ON q.movie_id = mt.movie_id
+                     WHERE mt.theme_id IN ({$themePlaceholders}){$extraSql}
+                     ORDER BY RAND()
+                     LIMIT ?",
+                    $sqlParams
+                );
+            }
+
+            // Оставляем не более одного случайного вопроса на каждый трек/фильм в выборке
+            $picked = [];
+            $seenInBatch = [];
+            foreach ($rows as $row) {
+                $mId = (int) $row['media_id'];
+                if ($excludeMedia && isset($seenInBatch[$mId])) {
+                    continue;
+                }
+                $seenInBatch[$mId] = true;
+                $picked[] = $row;
+            }
+
+            return $picked;
+        };
 
         for ($roundNum = 1; $roundNum <= $roundsCount; $roundNum++) {
             $roundId = $db->insert(
@@ -683,50 +755,27 @@ class QuizController
                 ]
             );
 
-            $themePlaceholders = implode(',', array_fill(0, count($themeIds), '?'));
-            $sqlParams = $themeIds;
-            $excludeSql = '';
+            // 1. Сначала набираем вопросы строго из ещё не использованных треков/фильмов
+            $selected = $fetchRoundQuestions($questionsPerRound * 3, true);
+            $selected = array_slice($selected, 0, $questionsPerRound);
 
-            if (!empty($usedQuestionIds)) {
-                $excludePlaceholders = implode(',', array_fill(0, count($usedQuestionIds), '?'));
-                $excludeSql = " AND q.id NOT IN ({$excludePlaceholders})";
-                $sqlParams = array_merge($sqlParams, $usedQuestionIds);
+            foreach ($selected as $item) {
+                $usedQuestionIds[] = (int) $item['id'];
+                $usedMediaIds[] = (int) $item['media_id'];
             }
 
-            $ownerSql = '';
-            if ($auth['role'] === 'host') {
-                $ownerSql = ' AND (owner_tbl.is_public = 1 OR owner_tbl.created_by_user_id = ?)';
-                $sqlParams[] = $auth['user_id'];
-            }
-
-            $sqlParams[] = $questionsPerRound;
-
-            if ($type === 'music') {
-                $questions = $db->fetchAll(
-                    "SELECT DISTINCT q.id FROM music_track_questions q 
-                     JOIN music_tracks owner_tbl ON q.music_track_id = owner_tbl.id
-                     JOIN music_track_themes mtt ON q.music_track_id = mtt.music_track_id 
-                     WHERE mtt.theme_id IN ({$themePlaceholders}){$excludeSql}{$ownerSql}
-                     ORDER BY RAND() 
-                     LIMIT ?",
-                    $sqlParams
-                );
-            } else {
-                $questions = $db->fetchAll(
-                    "SELECT DISTINCT q.id FROM movie_questions q 
-                     JOIN movies owner_tbl ON q.movie_id = owner_tbl.id
-                     JOIN movie_themes mt ON q.movie_id = mt.movie_id 
-                     WHERE mt.theme_id IN ({$themePlaceholders}){$excludeSql}{$ownerSql}
-                     ORDER BY RAND() 
-                     LIMIT ?",
-                    $sqlParams
-                );
+            // 2. Если уникальных треков/фильмов не хватило до нужного числа вопросов — добираем из оставшихся уникальных вопросов
+            if (count($selected) < $questionsPerRound) {
+                $fallback = $fetchRoundQuestions($questionsPerRound - count($selected), false);
+                foreach ($fallback as $item) {
+                    $usedQuestionIds[] = (int) $item['id'];
+                    $usedMediaIds[] = (int) $item['media_id'];
+                    $selected[] = $item;
+                }
             }
 
             $sortOrder = 0;
-            foreach ($questions as $q) {
-                $qId = (int) $q['id'];
-                $usedQuestionIds[] = $qId;
+            foreach ($selected as $q) {
                 $sortOrder++;
                 $db->insert(
                     'INSERT INTO quiz_session_questions (quiz_session_round_id, question_type, source_question_id, sort_order) 
@@ -734,7 +783,7 @@ class QuizController
                     [
                         ':round_id' => $roundId,
                         ':type'     => $type,
-                        ':q_id'     => $qId,
+                        ':q_id'     => (int) $q['id'],
                         ':sort'     => $sortOrder,
                     ]
                 );
@@ -744,6 +793,7 @@ class QuizController
         $db->execute("UPDATE quiz_sessions SET status = 'ready' WHERE id = :id", [':id' => $id]);
         $this->showSession($request, $id);
     }
+
 
 
     /**

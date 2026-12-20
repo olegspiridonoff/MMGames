@@ -352,6 +352,15 @@ export default function QuizBuilderPage() {
 
   const cfg = activeSession?.config || {};
 
+  const totalBlankQuestions = (activeSession?.rounds || []).reduce(
+    (sum: number, r: any) => sum + (r.questions?.length || 0),
+    0
+  );
+  const blankLayout: 'a5' | 'a4' = totalBlankQuestions <= 35 ? 'a5' : 'a4';
+  const blankCardsCount = blankLayout === 'a5' ? 2 : 1;
+
+
+
   const usedSourceQuestionIds = new Set<number>();
   (activeSession?.rounds || []).forEach((r: any) => {
     (r.questions || []).forEach((q: any) => {
@@ -375,28 +384,32 @@ export default function QuizBuilderPage() {
 
   return (
     <div className="space-y-6">
-      {/* Скрытая область для печати бланков А6 (4 на А4) */}
+      {/* Скрытая область для печати бланков (А6 / А5 / А4 в зависимости от числа вопросов) */}
       {activeSession && activeSession.rounds && (
-        <div className="hidden print-quiz-blanks">
-          {[1, 2, 3, 4].map((cardIdx) => (
+        <div className={`hidden print-quiz-blanks layout-${blankLayout}`}>
+          {Array.from({ length: blankCardsCount }, (_, i) => i + 1).map((cardIdx) => (
             <div key={cardIdx} className="quiz-blank-card">
-              <div className="team-name">Команда: ___________________ №: ___</div>
-              <div style={{ fontSize: '9pt', marginBottom: '2mm', color: '#555' }}>
-                {activeSession.name}
-              </div>
-              {activeSession.rounds!.map((round: any) => (
-                <div key={round.id} className="round-section">
-                  <div className="round-title">
-                    Раунд {round.round_number}: {round.round_name}
-                  </div>
-                  {(round.questions || []).map((_: any, qIdx: number) => (
-                    <div key={qIdx} className="answer-line">
-                      <span className="number">{qIdx + 1}.</span>
-                      <span className="line"></span>
-                    </div>
-                  ))}
+              <div>
+                <div className="team-name">Команда: ___________________ №: ___</div>
+                <div style={{ fontSize: '8.5pt', marginBottom: '1.5mm', color: '#555' }}>
+                  {activeSession.name}
                 </div>
-              ))}
+              </div>
+              <div className="rounds-container">
+                {activeSession.rounds!.map((round: any) => (
+                  <div key={round.id} className="round-section">
+                    <div className="round-title">
+                      Раунд {round.round_number}: {round.round_name}
+                    </div>
+                    {(round.questions || []).map((_: any, qIdx: number) => (
+                      <div key={qIdx} className="answer-line">
+                        <span className="number">{qIdx + 1}.</span>
+                        <span className="line"></span>
+                      </div>
+                    ))}
+                  </div>
+                ))}
+              </div>
             </div>
           ))}
         </div>
@@ -599,7 +612,7 @@ export default function QuizBuilderPage() {
                         disabled={!activeSession.rounds?.length}
                         className="btn-secondary"
                       >
-                        🖨 Печать бланков (А6)
+                        🖨 Печать бланков ({blankLayout.toUpperCase()})
                       </button>
                       <button
                         type="button"

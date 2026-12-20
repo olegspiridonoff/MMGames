@@ -55,6 +55,9 @@ export default function QuizGameScreen() {
   const { sessionKey } = useParams<{ sessionKey: string }>();
   const [searchParams] = useSearchParams();
   const quizId = searchParams.get('quizId');
+  const previewTrackId = searchParams.get('trackId');
+  const previewMovieId = searchParams.get('movieId');
+  const isPreviewMode = Boolean(previewTrackId || previewMovieId);
 
   const [quizType, setQuizType] = useState<'music' | 'movie'>('music');
   const [quizName, setQuizName] = useState('Музыкальный квиз');
@@ -96,6 +99,115 @@ export default function QuizGameScreen() {
   useEffect(() => {
     const init = async () => {
       try {
+        // Режим предпросмотра вопросов конкретного музыкального трека
+        if (previewTrackId) {
+          const res = await api.get<any>(`/music-tracks/${previewTrackId}`);
+          const t = res.data;
+          setQuizType('music');
+          setQuizName(`Предпросмотр: ${t.artist} — ${t.title}`);
+          setQuizConfig({ bg_effect: 'none' });
+
+          const previewQuestions: RoundQuestion[] = (t.questions || []).map((q: any, idx: number) => ({
+            id: q.id || idx + 1,
+            questionType: 'music',
+            questionNumber: idx + 1,
+            questionText: q.question_text || '',
+            answerText: q.answer_text || '',
+            answerType: q.answer_type || 'text',
+            answerOptions: Array.isArray(q.answer_options)
+              ? q.answer_options
+              : q.answer_options
+              ? JSON.parse(q.answer_options)
+              : null,
+            hostComment: q.host_comment || null,
+            artist: t.artist || '',
+            title: t.title || '',
+            trackUrl: t.full_track_path || null,
+            timecodeStart: q.timecode_start !== null && q.timecode_start !== undefined ? Number(q.timecode_start) : null,
+            timecodeEnd: q.timecode_end !== null && q.timecode_end !== undefined ? Number(q.timecode_end) : null,
+            mediaType: q.media_type || 'none',
+            mediaPath: q.media_path || null,
+            autoPlayTrack: q.auto_play_track === undefined ? true : Boolean(Number(q.auto_play_track)),
+          }));
+
+          setRounds([
+            {
+              id: 1,
+              roundNumber: 1,
+              roundName: `${t.artist} — ${t.title}`,
+              questions: previewQuestions,
+            },
+          ]);
+          if (previewQuestions.length > 0) {
+            setPhase('question');
+          }
+          return;
+        }
+
+        // Режим предпросмотра вопросов конкретного фильма
+        if (previewMovieId) {
+          const res = await api.get<any>(`/movies/${previewMovieId}`);
+          const m = res.data;
+          setQuizType('movie');
+          setQuizName(`Предпросмотр: ${m.title}${m.release_year ? ` (${m.release_year})` : ''}`);
+          setQuizConfig({ bg_effect: 'none' });
+
+          const previewQuestions: RoundQuestion[] = (m.questions || []).map((q: any, idx: number) => {
+            let resolvedMediaType: 'none' | 'image' | 'video' = q.media_type || 'none';
+            let resolvedMediaPath: string | null = q.media_path || null;
+
+            if (!resolvedMediaPath || resolvedMediaType === 'none') {
+              const autoClip = q.auto_play_clip === undefined ? true : Boolean(Number(q.auto_play_clip));
+              if (autoClip && m.video_clip_path) {
+                resolvedMediaType = 'video';
+                resolvedMediaPath = m.video_clip_path;
+              } else if (q.screenshot_path || m.screenshot_path) {
+                resolvedMediaType = 'image';
+                resolvedMediaPath = q.screenshot_path || m.screenshot_path;
+              }
+            }
+
+            return {
+              id: q.id || idx + 1,
+              questionType: 'movie',
+              questionNumber: idx + 1,
+              questionText: q.question_text || '',
+              answerText: q.answer_text || '',
+              answerType: q.answer_type || 'text',
+              answerOptions: Array.isArray(q.answer_options)
+                ? q.answer_options
+                : q.answer_options
+                ? JSON.parse(q.answer_options)
+                : null,
+              hostComment: q.host_comment || null,
+              artist: '',
+              director: m.director || '',
+              releaseYear: m.release_year || null,
+              title: m.title || '',
+              trackUrl: null,
+              timecodeStart: q.timecode_start !== null && q.timecode_start !== undefined ? Number(q.timecode_start) : null,
+              timecodeEnd: q.timecode_end !== null && q.timecode_end !== undefined ? Number(q.timecode_end) : null,
+              mediaType: resolvedMediaType,
+              mediaPath: resolvedMediaPath,
+              autoPlayTrack: true,
+            };
+          });
+
+          setRounds([
+            {
+              id: 1,
+              roundNumber: 1,
+              roundName: m.title || 'Предпросмотр фильма',
+              questions: previewQuestions,
+            },
+          ]);
+          if (previewQuestions.length > 0) {
+            setPhase('question');
+          }
+          return;
+        }
+
+        // Обычный режим игровой сессии квиза
         if (!quizId) return;
         const res = await api.get<any>(`/quiz-sessions/${quizId}`);
         const data = res.data;
@@ -159,7 +271,8 @@ export default function QuizGameScreen() {
       }
     };
     init();
-  }, [quizId]);
+  }, [quizId, previewTrackId, previewMovieId]);
+
   const currentRound = rounds[roundIdx];
   const currentQ = currentRound?.questions[questionIdx];
 
@@ -466,10 +579,12 @@ export default function QuizGameScreen() {
               )}
             </div>
           )}
-
-          <Link to="/admin/quiz" className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-sm">
-            В админку
+          <Link to={previewTrackId ? `/admin/music/${previewTrackId}` : previewMovieId ? `/admin/movies/${previewMovieId}` : '/admin/quiz'}
+            className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-sm"
+          >
+            {isPreviewMode ? '← К редактированию' : 'В админку'}
           </Link>
+		  
         </div>
       </header>
 

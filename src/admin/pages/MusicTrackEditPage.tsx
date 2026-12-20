@@ -308,19 +308,31 @@ export default function MusicTrackEditPage() {
   if (loading) return <div className="p-8 text-gray-500">Загрузка...</div>;
   return (
     <div className="space-y-6 max-w-4xl">
-      <div>
-        <Link to="/admin/music" className="text-sm text-blue-600 hover:underline">
-          ← Назад к списку треков
-        </Link>
-        <h1 className="text-2xl font-bold text-gray-900 mt-1">
-          {artist} — {title}
-        </h1>
-		 {!canEdit && (
-			<div className="p-3 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 text-sm">
-				🔒 Этот трек находится в общем пуле и открыт в режиме только для просмотра. Вы можете использовать его при сборке своих квизов.
-			</div>
-		 )}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <Link to="/admin/music" className="text-sm text-blue-600 hover:underline">
+            ← Назад к списку треков
+          </Link>
+          <h1 className="text-2xl font-bold text-gray-900 mt-1">
+            {artist} — {title}
+          </h1>
+        </div>
+        {questions.length > 0 && (
+          <a
+            href={`/game/quiz/preview?trackId=${id}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="btn-primary btn-sm"
+          >
+            🎮 Игровой экран ({questions.length} вопр.) ↗
+          </a>
+        )}
       </div>
+      {!canEdit && (
+        <div className="p-3 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 text-sm">
+          🔒 Этот трек находится в общем пуле и открыт в режиме только для просмотра. Вы можете использовать его при сборке своих квизов.
+        </div>
+      )}
 
       {/* 1. Метаданные и тематики */}
       <form onSubmit={handleSaveMeta} className="card p-6 space-y-4">

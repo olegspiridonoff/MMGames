@@ -15,6 +15,12 @@ import QuizBuilderPage from './admin/pages/QuizBuilderPage';
 import QuizGameScreen from './game/pages/QuizGameScreen';
 import UsersPage from './admin/pages/UsersPage';
 
+// Заготовки игровых экранов (заменяются на реальные компоненты по мере реализации)
+const LottoGameScreen = () => <PlaceholderPage title="Лото — Игровой экран" isGame />;
+const MelodyGameScreen = () => <PlaceholderPage title="Угадай мелодию — Игровой экран" isGame />;
+const JeopardyGameScreen = () => <PlaceholderPage title="Своя игра — Игровой экран" isGame />;
+const VoiceShowGameScreen = () => <PlaceholderPage title="Шоу Голос — Игровой экран" isGame />;
+
 export default function App() {
   return (
     <BrowserRouter>
@@ -44,6 +50,10 @@ export default function App() {
 
         {/* Игровые экраны */}
         <Route path="/game/quiz/:sessionKey" element={<QuizGameScreen />} />
+        <Route path="/game/lotto/:sessionKey" element={<LottoGameScreen />} />
+        <Route path="/game/melody/:sessionKey" element={<MelodyGameScreen />} />
+        <Route path="/game/jeopardy/:sessionKey" element={<JeopardyGameScreen />} />
+        <Route path="/game/voice/:sessionKey" element={<VoiceShowGameScreen />} />
         <Route path="/game/*" element={<PlaceholderPage title="Игровой экран" isGame />} />
 
         {/* Панель жюри */}

@@ -654,22 +654,57 @@ class MoviesController
         exit;
     }
 
+    private function normalizeLogicalPath(string $path): string
+    {
+        $path = str_replace(['/', '\\'], DIRECTORY_SEPARATOR, trim($path));
+        $prefix = '';
+        if (preg_match('/^[a-zA-Z]:\\\\/', $path)) {
+            $prefix = strtoupper(substr($path, 0, 2)) . DIRECTORY_SEPARATOR;
+            $path = substr($path, 3);
+        } elseif (str_starts_with($path, '\\\\')) {
+            $prefix = '\\\\';
+            $path = substr($path, 2);
+        } elseif (str_starts_with($path, DIRECTORY_SEPARATOR)) {
+            $prefix = DIRECTORY_SEPARATOR;
+            $path = substr($path, 1);
+        }
+
+        $parts = [];
+        foreach (explode(DIRECTORY_SEPARATOR, $path) as $seg) {
+            if ($seg === '' || $seg === '.') {
+                continue;
+            }
+            if ($seg === '..') {
+                array_pop($parts);
+                continue;
+            }
+            $parts[] = $seg;
+        }
+        return $prefix . implode(DIRECTORY_SEPARATOR, $parts);
+    }
+
+    private function isWithinRoot(string $candidate, string $root): bool
+    {
+        $cLower = mb_strtolower(rtrim($candidate, DIRECTORY_SEPARATOR), 'UTF-8');
+        $rLower = mb_strtolower(rtrim($root, DIRECTORY_SEPARATOR), 'UTF-8');
+        return $cLower === $rLower || str_starts_with($cLower, $rLower . DIRECTORY_SEPARATOR);
+    }
+
     private function resolveSafeLibraryFile(string $rawPath): ?string
     {
         $rootRaw = trim((string) (getenv('MOVIES_LIBRARY_PATH') ?: ''));
         if ($rootRaw === '' || $rawPath === '') {
             return null;
         }
-        $rootReal = realpath($rootRaw);
-        $fileReal = realpath($rawPath);
-        if ($rootReal === false || $fileReal === false || !is_file($fileReal)) {
+        $rootNorm = $this->normalizeLogicalPath($rootRaw);
+        $fileNorm = $this->normalizeLogicalPath($rawPath);
+
+        if (!$this->isWithinRoot($fileNorm, $rootNorm) || !is_file($fileNorm)) {
             return null;
         }
-        if (!str_starts_with($fileReal, $rootReal)) {
-            return null;
-        }
-        return $fileReal;
+        return $fileNorm;
     }
+
 
 
     /**
@@ -753,7 +788,7 @@ class MoviesController
 
     /**
      * POST /api/v1/movies/{id}/upload/screenshot
-     * Загрузить скриншот (.jpg/.png).
+     * Загрузить скриншот (.jpg/.png/.webp).
      */
     public function uploadScreenshot(Request $request, int $id): void
     {
@@ -777,15 +812,12 @@ class MoviesController
         $uploader = new FileUploader();
         $file = $request->file('file');
 
-        // Удаляем старый файл
         if (!empty($movie['screenshot_path'])) {
             $uploader->delete($movie['screenshot_path']);
         }
 
-        // Загружаем новый
-        $result = $uploader->upload($file, 'screenshots', ['jpg', 'jpeg', 'png']);
+        $result = $uploader->upload($file, 'screenshots', ['jpg', 'jpeg', 'png', 'webp']);
 
-        // Обновляем БД
         $db->execute(
             'UPDATE movies SET screenshot_path = :path WHERE id = :id',
             [':path' => $result['url'], ':id' => $id]
@@ -798,9 +830,10 @@ class MoviesController
             'mime'     => $result['mime'],
         ]);
     }
+
     /**
      * GET /api/v1/movies/library/browse?dir=...
-     * Обзор папок и видеофайлов внутри MOVIES_LIBRARY_PATH.
+     * Обзор папок и видеофайлов внутри MOVIES_LIBRARY_PATH (включая симлинки/junction).
      */
     public function browseLibrary(Request $request): void
     {
@@ -814,25 +847,23 @@ class MoviesController
             return;
         }
 
-        $rootReal = realpath($rootRaw);
-        if ($rootReal === false || !is_dir($rootReal)) {
+        $rootNorm = $this->normalizeLogicalPath($rootRaw);
+        if (!is_dir($rootNorm)) {
             Response::error('Папка MOVIES_LIBRARY_PATH не найдена на сервере: ' . $rootRaw, 422);
             return;
         }
 
         $relDir = trim((string) $request->query('dir', ''), "/\\ \t\n\r\0\x0B");
-        $relDir = str_replace(['/', '\\'], DIRECTORY_SEPARATOR, $relDir);
-
         $targetPath = $relDir === ''
-            ? $rootReal
-            : realpath($rootReal . DIRECTORY_SEPARATOR . $relDir);
+            ? $rootNorm
+            : $this->normalizeLogicalPath($rootNorm . DIRECTORY_SEPARATOR . $relDir);
 
-        if ($targetPath === false || !is_dir($targetPath) || !str_starts_with($targetPath, $rootReal)) {
+        if (!$this->isWithinRoot($targetPath, $rootNorm) || !is_dir($targetPath)) {
             Response::error('Некорректный или недоступный путь к папке', 403);
             return;
         }
 
-        $currentRel = ltrim(str_replace($rootReal, '', $targetPath), '/\\');
+        $currentRel = ltrim(substr($targetPath, strlen($rootNorm)), '/\\');
         $currentRelUnix = str_replace('\\', '/', $currentRel);
 
         $folders = [];
@@ -868,7 +899,7 @@ class MoviesController
         usort($files, fn($a, $b) => strnatcasecmp($a['name'], $b['name']));
 
         Response::success([
-            'root_path'   => $rootReal,
+            'root_path'   => $rootNorm,
             'current_dir' => $currentRelUnix,
             'folders'     => $folders,
             'files'       => $files,
