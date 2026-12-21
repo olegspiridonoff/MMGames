@@ -14,21 +14,20 @@ import MovieEditPage from './admin/pages/MovieEditPage';
 import QuizBuilderPage from './admin/pages/QuizBuilderPage';
 import QuizGameScreen from './game/pages/QuizGameScreen';
 import UsersPage from './admin/pages/UsersPage';
+import VoiceShowBuilderPage from './admin/pages/VoiceShowBuilderPage';
+import VoiceShowGameScreen from './game/pages/VoiceShowGameScreen';
+import VoiceMicMobilePage from './game/pages/VoiceMicMobilePage';
+import VoiceJuryPage from './game/pages/VoiceJuryPage';
 
-// Заготовки игровых экранов (заменяются на реальные компоненты по мере реализации)
 const LottoGameScreen = () => <PlaceholderPage title="Лото — Игровой экран" isGame />;
 const MelodyGameScreen = () => <PlaceholderPage title="Угадай мелодию — Игровой экран" isGame />;
 const JeopardyGameScreen = () => <PlaceholderPage title="Своя игра — Игровой экран" isGame />;
-const VoiceShowGameScreen = () => <PlaceholderPage title="Шоу Голос — Игровой экран" isGame />;
 
 export default function App() {
   return (
     <BrowserRouter>
       <Routes>
-        {/* Корневой редирект */}
         <Route path="/" element={<Navigate to="/admin" replace />} />
-
-        {/* Страница входа */}
         <Route path="/admin/login" element={<LoginPage />} />
 
         {/* Админ-панель */}
@@ -43,7 +42,7 @@ export default function App() {
           <Route path="lotto" element={<PlaceholderPage title="Лото" />} />
           <Route path="melody" element={<PlaceholderPage title="Мелодия" />} />
           <Route path="jeopardy" element={<PlaceholderPage title="Своя игра" />} />
-          <Route path="voice" element={<PlaceholderPage title="Шоу Голос" />} />
+          <Route path="voice" element={<VoiceShowBuilderPage />} />
           <Route path="users" element={<UsersPage />} />
           <Route path="settings" element={<PlaceholderPage title="Настройки" />} />
         </Route>
@@ -54,12 +53,13 @@ export default function App() {
         <Route path="/game/melody/:sessionKey" element={<MelodyGameScreen />} />
         <Route path="/game/jeopardy/:sessionKey" element={<JeopardyGameScreen />} />
         <Route path="/game/voice/:sessionKey" element={<VoiceShowGameScreen />} />
+        <Route path="/game/voice/:sessionKey/mic" element={<VoiceMicMobilePage />} />
         <Route path="/game/*" element={<PlaceholderPage title="Игровой экран" isGame />} />
 
-        {/* Панель жюри */}
+        {/* Панель жюри (смартфоны / планшеты) */}
+        <Route path="/jury/:sessionKey" element={<VoiceJuryPage />} />
         <Route path="/jury/*" element={<PlaceholderPage title="Панель жюри" />} />
 
-        {/* 404 */}
         <Route path="*" element={<NotFoundPage />} />
       </Routes>
     </BrowserRouter>

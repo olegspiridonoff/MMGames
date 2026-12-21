@@ -1,0 +1,993 @@
+/**
+ * VoiceShowGameScreen — главный экран проектора и пульт ведущего «Шоу Голос» (/game/voice/:sessionKey).
+ */
+
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { useParams } from 'react-router-dom';
+import { api } from '../../shared/utils/api';
+import { encodeWav } from '../../shared/utils/wavEncoder';
+import QrCodeBox from '../components/QrCodeBox';
+import {
+  VoiceSession,
+  VoicePerformance,
+  VoiceGameState,
+  VoiceGamePhase,
+  WebRtcIceCandidatePayload,
+} from '../../shared/types/voice';
+
+interface PublicVoicePayload {
+  game_session: {
+    id: number;
+    session_key: string;
+    state: VoiceGameState;
+    status: string;
+  };
+  voice_session: VoiceSession & { jury_pin?: string };
+}
+
+interface LyricLine {
+  timeSec: number | null;
+  text: string;
+}
+
+function parseLyrics(raw: string | null | undefined): LyricLine[] {
+  if (!raw) return [];
+  const normalized = raw.replace(/\r\n/g, '\n').trim();
+
+  // Проверка на формат SRT (наличие стрелки -->)
+  if (normalized.includes('-->')) {
+    const blocks = normalized.split(/\n\s*\n/);
+    const result: LyricLine[] = [];
+    for (const block of blocks) {
+      const lines = block.split('\n').map((l) => l.trim()).filter(Boolean);
+      const timeLineIdx = lines.findIndex((l) => l.includes('-->'));
+      if (timeLineIdx !== -1) {
+        const m = lines[timeLineIdx].match(/(\d{1,2}):(\d{2}):(\d{2})[.,](\d{1,3})/);
+        if (m) {
+          const timeSec =
+            parseInt(m[1], 10) * 3600 +
+            parseInt(m[2], 10) * 60 +
+            parseInt(m[3], 10) +
+            parseInt(m[4].padEnd(3, '0').slice(0, 3), 10) / 1000;
+          const text = lines.slice(timeLineIdx + 1).join(' ').replace(/<[^>]+>/g, '').trim();
+          if (text) result.push({ timeSec, text });
+        }
+      }
+    }
+    if (result.length > 0) return result;
+  }
+
+  // Стандартный LRC [mm:ss.xx] или обычный построчный текст
+  return normalized
+    .split('\n')
+    .map((line) => {
+      const m = line.match(/^\[(\d{1,2}):(\d{2})(?:[.,](\d{1,3}))?\]\s*(.*)$/);
+      if (m) {
+        const min = parseInt(m[1], 10);
+        const sec = parseInt(m[2], 10);
+        const msStr = (m[3] || '0').padEnd(3, '0').slice(0, 3);
+        return {
+          timeSec: min * 60 + sec + parseInt(msStr, 10) / 1000,
+          text: m[4].trim(),
+        };
+      }
+      return { timeSec: null, text: line.trim() };
+    })
+    .filter((l) => l.text.length > 0);
+}
+
+
+export default function VoiceShowGameScreen() {
+  const { sessionKey = '' } = useParams<{ sessionKey: string }>();
+
+  const [data, setData] = useState<PublicVoicePayload | null>(null);
+  const [adminSessionDetail, setAdminSessionDetail] = useState<VoiceSession | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  // Локальное состояние управления
+  const [phase, setPhase] = useState<VoiceGamePhase>('lobby');
+  const [currentPerfId, setCurrentPerfId] = useState<number | null>(null);
+  const [backingMode, setBackingMode] = useState<'minus' | 'full' | 'video'>('minus');
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [currentSec, setCurrentSec] = useState(0);
+  const [micVolume, setMicVolume] = useState(1);
+  const [micLevel, setMicLevel] = useState(0);
+  const [micConnected, setMicConnected] = useState(false);
+  const [micLabel, setMicLabel] = useState('');
+  const [isRecordingVocal, setIsRecordingVocal] = useState(false);
+  const [uploadingWav, setUploadingWav] = useState(false);
+
+  // Рефы медиа, WebRTC и записи WAV
+  const backingAudioRef = useRef<HTMLAudioElement | null>(null);
+  const backingVideoRef = useRef<HTMLVideoElement | null>(null);
+  const liveMicAudioRef = useRef<HTMLAudioElement | null>(null);
+
+  const pcRef = useRef<RTCPeerConnection | null>(null);
+  const handledOfferConnIdRef = useRef<string>('');
+  const appliedMicCandidatesRef = useRef<number>(0);
+  const activeVocalStreamRef = useRef<MediaStream | null>(null);
+  const localMicStreamRef = useRef<MediaStream | null>(null);
+
+  const liveAudioCtxRef = useRef<AudioContext | null>(null);
+  const liveGainNodeRef = useRef<GainNode | null>(null);
+  const micVolumeRef = useRef<number>(1);
+  const isRecordingRef = useRef<boolean>(false);
+  const recChunksRef = useRef<Float32Array[]>([]);
+  const recSampleRateRef = useRef<number>(48000);
+  const meterRafRef = useRef<number | null>(null);
+
+
+  const fetchGameData = useCallback(async () => {
+    if (!sessionKey) return;
+    try {
+      const res = await fetch(`/api/v1/game/voice/${encodeURIComponent(sessionKey)}`);
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || 'Игровая сессия не найдена');
+      }
+      const payload = json.data as PublicVoicePayload;
+      setData(payload);
+
+      if (loading) {
+        const st = payload.game_session.state || {};
+        const perfs = payload.voice_session.performances || [];
+        setPhase(st.phase || 'lobby');
+        setCurrentPerfId(st.current_performance_id || (perfs[0]?.id ?? null));
+        setBackingMode(st.backing_mode || payload.voice_session.config?.backing_mode || 'minus');
+
+        // Подгружаем PIN-код для отображения ведущему на экране
+        api
+          .get<VoiceSession>(`/voice-sessions/${payload.voice_session.id}`)
+          .then((adm) => {
+            if (adm.data) setAdminSessionDetail(adm.data);
+          })
+          .catch(() => {});
+      }
+      setError(null);
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : 'Ошибка загрузки');
+    } finally {
+      setLoading(false);
+    }
+  }, [sessionKey, loading]);
+
+  useEffect(() => {
+    fetchGameData();
+    const timer = window.setInterval(fetchGameData, 1000);
+    return () => window.clearInterval(timer);
+  }, [fetchGameData]);
+
+  useEffect(() => {
+    const unlockAudio = () => {
+      if (liveAudioCtxRef.current && liveAudioCtxRef.current.state === 'suspended') {
+        liveAudioCtxRef.current.resume().catch(() => {});
+      }
+      if (liveMicAudioRef.current && liveMicAudioRef.current.srcObject && liveMicAudioRef.current.paused) {
+        liveMicAudioRef.current.play().catch(() => {});
+      }
+    };
+    window.addEventListener('pointerdown', unlockAudio);
+    return () => window.removeEventListener('pointerdown', unlockAudio);
+  }, []);
+
+  
+
+  // Подключаем входящий поток (WebRTC или локальный микрофон) в единый AudioContext:
+  // 1) Сразу в колонки (через GainNode) с минимальной задержкой;
+  // 2) В анализатор уровня;
+  // 3) В буфер записи WAV, когда активна запись.
+  const attachVocalStreamToAudioGraph = useCallback(
+    (stream: MediaStream, routeToSpeakers: boolean) => {
+      if (meterRafRef.current !== null) {
+        cancelAnimationFrame(meterRafRef.current);
+        meterRafRef.current = null;
+      }
+      if (liveAudioCtxRef.current) {
+        liveAudioCtxRef.current.close().catch(() => {});
+        liveAudioCtxRef.current = null;
+      }
+
+      if (liveMicAudioRef.current) {
+        liveMicAudioRef.current.srcObject = stream;
+        liveMicAudioRef.current.muted = false;
+        liveMicAudioRef.current.volume = 0;
+        liveMicAudioRef.current.play().catch(() => {});
+      }
+
+      const ctx = new AudioContext({ latencyHint: 'interactive' });
+      liveAudioCtxRef.current = ctx;
+      recSampleRateRef.current = ctx.sampleRate;
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
+
+      const src = ctx.createMediaStreamSource(stream);
+
+      const speakerGain = ctx.createGain();
+      speakerGain.gain.value = routeToSpeakers ? micVolumeRef.current : 0;
+      liveGainNodeRef.current = speakerGain;
+      src.connect(speakerGain);
+      speakerGain.connect(ctx.destination);
+
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      src.connect(analyser);
+      const buf = new Uint8Array(analyser.frequencyBinCount);
+
+      const tick = () => {
+        analyser.getByteTimeDomainData(buf);
+        let sum = 0;
+        for (let i = 0; i < buf.length; i++) {
+          const v = (buf[i] - 128) / 128;
+          sum += v * v;
+        }
+        setMicLevel(Math.min(100, Math.round(Math.sqrt(sum / buf.length) * 320)));
+        meterRafRef.current = requestAnimationFrame(tick);
+      };
+      tick();
+
+      const processor = ctx.createScriptProcessor(2048, 1, 1);
+      const silentRecGain = ctx.createGain();
+      silentRecGain.gain.value = 0;
+
+      processor.onaudioprocess = (e) => {
+        if (!isRecordingRef.current) return;
+        const input = e.inputBuffer.getChannelData(0);
+        recChunksRef.current.push(new Float32Array(input));
+      };
+
+      src.connect(processor);
+      processor.connect(silentRecGain);
+      silentRecGain.connect(ctx.destination);
+    },
+    []
+  );
+
+
+
+  // Обработка входящего WebRTC Offer от смартфона-микрофона
+  useEffect(() => {
+    const signal = data?.game_session.state?.mic_signal;
+    if (!signal || !signal.offer || !signal.connection_id) return;
+
+    if (signal.mic_status === 'disconnected') {
+      if (pcRef.current) {
+        pcRef.current.close();
+        pcRef.current = null;
+      }
+      setMicConnected(false);
+      setMicLevel(0);
+      return;
+    }
+
+    // Новый звонок (Offer) от смартфона
+    if (handledOfferConnIdRef.current !== signal.connection_id) {
+      handledOfferConnIdRef.current = signal.connection_id;
+      appliedMicCandidatesRef.current = 0;
+      setMicLabel(signal.participant_label || 'Смартфон');
+
+      if (pcRef.current) {
+        pcRef.current.close();
+      }
+
+      const pc = new RTCPeerConnection({
+        iceServers: [
+			{ urls: "stun:stun.l.google.com:19302" },
+			{ urls: "stun:stun1.l.google.com:19302" }
+		],
+      });
+      pcRef.current = pc;
+
+
+
+      pc.ontrack = (ev) => {
+        const receiver = ev.receiver as RTCRtpReceiver & {
+          playoutDelayHint?: number;
+          jitterBufferTarget?: number | null;
+        };
+        if (receiver) {
+          if ('jitterBufferTarget' in receiver) {
+            receiver.jitterBufferTarget = 0;
+          }
+          if ('playoutDelayHint' in receiver) {
+            receiver.playoutDelayHint = 0;
+          }
+        }
+
+        const remoteStream = ev.streams[0] || new MediaStream([ev.track]);
+        activeVocalStreamRef.current = remoteStream;
+        setMicConnected(true);
+        attachVocalStreamToAudioGraph(remoteStream, true);
+      };
+
+
+      pc.onicecandidate = (ev) => {
+        if (ev.candidate) {
+          const cand: WebRtcIceCandidatePayload = {
+            candidate: ev.candidate.candidate,
+            sdpMid: ev.candidate.sdpMid,
+            sdpMLineIndex: ev.candidate.sdpMLineIndex,
+          };
+          fetch(`/api/v1/game/voice/${encodeURIComponent(sessionKey)}/mic-signal`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              role: 'host',
+              action: 'candidate',
+              connection_id: signal.connection_id,
+              candidate: cand,
+            }),
+          }).catch(() => {});
+        }
+      };
+
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === 'connected') setMicConnected(true);
+        if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
+          setMicConnected(false);
+        }
+      };
+
+      pc.setRemoteDescription(new RTCSessionDescription(signal.offer))
+        .then(() => pc.createAnswer())
+        .then((answer) =>
+          pc.setLocalDescription(answer).then(() =>
+            fetch(`/api/v1/game/voice/${encodeURIComponent(sessionKey)}/mic-signal`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                role: 'host',
+                action: 'answer',
+                connection_id: signal.connection_id,
+                answer: { type: answer.type, sdp: answer.sdp },
+              }),
+            })
+          )
+        )
+        .catch(() => {});
+    }
+
+    // Применяем ICE-кандидатов смартфона
+    const pc = pcRef.current;
+    const micCandidates = signal.mic_candidates || [];
+    if (pc && pc.remoteDescription && micCandidates.length > appliedMicCandidatesRef.current) {
+      for (let i = appliedMicCandidatesRef.current; i < micCandidates.length; i++) {
+        pc.addIceCandidate(new RTCIceCandidate(micCandidates[i])).catch(() => {});
+      }
+      appliedMicCandidatesRef.current = micCandidates.length;
+    }
+  }, [data?.game_session.state?.mic_signal, sessionKey, attachVocalStreamToAudioGraph]);
+
+
+  useEffect(() => {
+    micVolumeRef.current = micVolume;
+    if (liveGainNodeRef.current) {
+      liveGainNodeRef.current.gain.value = micVolume;
+    }
+  }, [micVolume]);
+
+
+  const enableLocalPcMic = async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: false },
+      });
+      localMicStreamRef.current = stream;
+      activeVocalStreamRef.current = stream;
+      setMicConnected(true);
+      setMicLabel('Микрофон ПК');
+      // Для локального микрофона ПК routeToSpeakers = false, чтобы не было акустической завязки
+      attachVocalStreamToAudioGraph(stream, false);
+    } catch {
+      alert('Не удалось получить доступ к локальному микрофону ПК');
+    }
+  };
+
+  const startVocalWavRecording = () => {
+    if (!activeVocalStreamRef.current) return;
+    if (liveAudioCtxRef.current && liveAudioCtxRef.current.state === 'suspended') {
+      liveAudioCtxRef.current.resume().catch(() => {});
+    }
+    recChunksRef.current = [];
+    isRecordingRef.current = true;
+    setIsRecordingVocal(true);
+  };
+
+  const stopAndUploadVocalWav = async (perfId: number) => {
+    isRecordingRef.current = false;
+    setIsRecordingVocal(false);
+
+    const chunks = recChunksRef.current;
+    recChunksRef.current = [];
+    if (chunks.length === 0) return;
+
+    const srcRate = recSampleRateRef.current || 48000;
+    const totalLen = chunks.reduce((acc, c) => acc + c.length, 0);
+    if (totalLen < srcRate * 1.5) return;
+
+    // Склеиваем и понижаем частоту до 22050 Гц (в 2 раза меньше размер WAV и быстрее для librosa)
+    const targetRate = 22050;
+    const ratio = srcRate / targetRate;
+    const outLen = Math.floor(totalLen / ratio);
+    const downsampled = new Float32Array(outLen);
+
+    let chunkIdx = 0;
+    let chunkOffset = 0;
+    let globalPos = 0;
+
+    for (let i = 0; i < outLen; i++) {
+      const targetPos = Math.floor(i * ratio);
+      while (chunkIdx < chunks.length && globalPos + chunks[chunkIdx].length <= targetPos) {
+        globalPos += chunks[chunkIdx].length;
+        chunkIdx++;
+        chunkOffset = 0;
+      }
+      if (chunkIdx < chunks.length) {
+        chunkOffset = targetPos - globalPos;
+        downsampled[i] = chunks[chunkIdx][chunkOffset];
+      }
+    }
+
+    const wavBlob = encodeWav(downsampled, targetRate, 1);
+    const wavFile = new File([wavBlob], `vocal_${perfId}_${Date.now()}.wav`, {
+      type: 'audio/wav',
+    });
+
+    try {
+      setUploadingWav(true);
+      const formData = new FormData();
+      formData.append('file', wavFile);
+      await fetch(
+        `/api/v1/game/voice/${encodeURIComponent(sessionKey)}/performances/${perfId}/upload-mic-audio`,
+        { method: 'POST', body: formData }
+      );
+      await fetchGameData();
+    } catch {
+      // Ошибка загрузки не роняет экран
+    } finally {
+      setUploadingWav(false);
+    }
+  };
+
+
+  const syncStateToServer = useCallback(
+    async (
+      nextPhase: VoiceGamePhase,
+      nextPerfId: number | null,
+      playing: boolean,
+      posSec: number,
+      mode: 'minus' | 'full' | 'video'
+    ) => {
+      if (!sessionKey) return;
+      const prevSignal = data?.game_session.state?.mic_signal ?? null;
+      const nextState: VoiceGameState = {
+        phase: nextPhase,
+        current_performance_id: nextPerfId,
+        is_playing: playing,
+        playback_started_at: playing ? Date.now() : null,
+        playback_position_sec: posSec,
+        backing_mode: mode,
+        mic_signal: prevSignal,
+      };
+      await fetch(`/api/v1/game/voice/${encodeURIComponent(sessionKey)}/state`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ state: nextState }),
+      }).catch(() => {});
+
+    },
+    [sessionKey, data?.game_session.state?.mic_signal]
+  );
+
+  const stopPlayback = useCallback(() => {
+    if (backingAudioRef.current) {
+      backingAudioRef.current.pause();
+    }
+    if (backingVideoRef.current) {
+      backingVideoRef.current.pause();
+    }
+    setIsPlaying(false);
+  }, []);
+
+  const handleStartPerformance = async () => {
+    if (!currentPerfId) return;
+    setPhase('performing');
+    setCurrentSec(0);
+    setIsPlaying(true);
+
+    if (backingMode === 'video' && backingVideoRef.current) {
+      backingVideoRef.current.currentTime = 0;
+      backingVideoRef.current.play().catch(() => {});
+    } else if (backingAudioRef.current) {
+      backingAudioRef.current.currentTime = 0;
+      backingAudioRef.current.play().catch(() => {});
+    }
+
+    startVocalWavRecording();
+    await syncStateToServer('performing', currentPerfId, true, 0, backingMode);
+  };
+
+  const handleFinishPerformance = async () => {
+    stopPlayback();
+    setPhase('scoring');
+    if (currentPerfId) {
+      await syncStateToServer('scoring', currentPerfId, false, currentSec, backingMode);
+      await stopAndUploadVocalWav(currentPerfId);
+    }
+  };
+
+  const handleSelectParticipant = async (perf: VoicePerformance) => {
+    stopPlayback();
+    setCurrentPerfId(perf.id);
+    setCurrentSec(0);
+    setPhase('ready_to_sing');
+    await syncStateToServer('ready_to_sing', perf.id, false, 0, backingMode);
+  };
+
+  const changePhase = async (nextPhase: VoiceGamePhase) => {
+    if (nextPhase !== 'performing') {
+      stopPlayback();
+    }
+    setPhase(nextPhase);
+    await syncStateToServer(nextPhase, currentPerfId, false, currentSec, backingMode);
+  };
+
+  const performances = data?.voice_session.performances || [];
+  const currentPerf = useMemo(
+    () => performances.find((p) => p.id === currentPerfId) || performances[0] || null,
+    [performances, currentPerfId]
+  );
+
+  const backingSrc = useMemo(() => {
+    const t = currentPerf?.track;
+    if (!t) return null;
+    if (backingMode === 'video') return t.video_clip_path || t.minus_path || t.full_track_path;
+    if (backingMode === 'full') return t.full_track_path || t.minus_path;
+    return t.minus_path || t.full_track_path;
+  }, [currentPerf, backingMode]);
+
+  const lyricsLines = useMemo(() => {
+    return parseLyrics(currentPerf?.lyrics_text || currentPerf?.subtitle_content || '');
+  }, [currentPerf]);
+
+  const activeLineIndex = useMemo(() => {
+    let idx = -1;
+    for (let i = 0; i < lyricsLines.length; i++) {
+      const t = lyricsLines[i].timeSec;
+      if (t !== null && t <= currentSec) idx = i;
+    }
+    return idx;
+  }, [lyricsLines, currentSec]);
+
+  const teleprompterRef = useRef<HTMLDivElement | null>(null);
+  const lineRefs = useRef<(HTMLParagraphElement | null)[]>([]);
+
+  useEffect(() => {
+    const container = teleprompterRef.current;
+    if (!container || phase !== 'performing') return;
+
+    if (activeLineIndex < 0) {
+      container.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+
+    const activeEl = lineRefs.current[activeLineIndex];
+    if (activeEl) {
+      const targetTop =
+        activeEl.offsetTop - container.clientHeight / 2 + activeEl.clientHeight / 2;
+      container.scrollTo({
+        top: Math.max(0, targetTop),
+        behavior: 'smooth',
+      });
+    }
+  }, [activeLineIndex, phase, currentPerfId]);
+
+
+  const leaderboard = useMemo(() => {
+    return [...performances].sort((a, b) => Number(b.total_score) - Number(a.total_score));
+  }, [performances]);
+
+  if (loading) {
+    return (
+      <div className="h-screen bg-slate-950 text-white flex items-center justify-center text-2xl">
+        Загрузка шоу «Голос»...
+      </div>
+    );
+  }
+
+  if (error || !data) {
+    return (
+      <div className="h-screen bg-slate-950 text-white flex items-center justify-center p-6 text-center">
+        <div>
+          <div className="text-6xl mb-4">⚠️</div>
+          <p className="text-xl text-red-400">{error || 'Игровая сессия не найдена'}</p>
+        </div>
+      </div>
+    );
+  }
+
+  const origin = window.location.origin;
+  const micUrl = `${origin}/game/voice/${sessionKey}/mic`;
+  const juryUrl = `${origin}/jury/${sessionKey}`;
+  const juryPin = adminSessionDetail?.jury_pin || data.voice_session.jury_pin || '••••';
+
+  return (
+    <div className="h-screen bg-gradient-to-br from-slate-950 via-purple-950 to-slate-900 text-white flex flex-col overflow-hidden select-none">
+      <audio ref={liveMicAudioRef} autoPlay playsInline className="hidden" />
+
+      {backingSrc && backingMode !== 'video' && (
+        <audio
+          ref={backingAudioRef}
+          src={backingSrc}
+          onTimeUpdate={(e) => setCurrentSec(e.currentTarget.currentTime)}
+          onEnded={handleFinishPerformance}
+        />
+      )}
+
+      {/* Верхняя панель шоу */}
+      <header className="px-6 py-3 bg-black/40 border-b border-white/10 flex items-center justify-between shrink-0">
+        <div className="flex items-center gap-3">
+          <span className="text-2xl">🎤</span>
+          <div>
+            <h1 className="text-lg font-extrabold tracking-wide">{data.voice_session.name}</h1>
+            <div className="text-xs text-purple-300">
+              {currentPerf
+                ? `На сцене: ${currentPerf.participant_name}`
+                : 'Подготовка выступлений'}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-4">
+          <div className="flex items-center gap-2 bg-white/10 px-3 py-1.5 rounded-xl border border-white/10">
+            <span
+              className={`w-2.5 h-2.5 rounded-full ${
+                micConnected ? 'bg-emerald-400 animate-pulse' : 'bg-gray-500'
+              }`}
+            />
+            <span className="text-xs font-semibold">
+              {micConnected ? `Микрофон: ${micLabel}` : 'Микрофон не подключён'}
+            </span>
+            <div className="w-20 h-2 bg-slate-800 rounded-full overflow-hidden">
+              <div
+                className="h-full bg-emerald-400 transition-all duration-75"
+                style={{ width: `${micLevel}%` }}
+              />
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={micVolume}
+              onChange={(e) => setMicVolume(parseFloat(e.target.value))}
+              className="w-16 accent-emerald-400"
+              title="Громкость микрофона в зале"
+            />
+            {!micConnected && (
+              <button
+                type="button"
+                onClick={enableLocalPcMic}
+                className="text-[11px] px-2 py-0.5 rounded bg-white/15 hover:bg-white/25"
+              >
+                Микр. ПК
+              </button>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {/* Центральная сцена проектора */}
+      <main className="flex-1 overflow-y-auto p-6 flex flex-col items-center justify-center">
+        {phase === 'lobby' && (
+          <div className="max-w-5xl w-full space-y-6 text-center">
+            <div>
+              <div className="text-sm uppercase tracking-[0.25em] text-amber-300 font-bold">
+                Вокальный баттл
+              </div>
+              <h2 className="text-4xl md:text-5xl font-black mt-2">{data.voice_session.name}</h2>
+              <p className="text-purple-200 mt-2">
+                Отсканируйте QR-коды телефонами для подключения микрофона и пульта жюри
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6 max-w-2xl mx-auto">
+              {(data.voice_session.config?.enable_live_mic ?? true) && (
+                <QrCodeBox
+                  url={micUrl}
+                  title="📱 Live-микрофон"
+                  subtitle="Для участника на сцене (голос + суфлёр)"
+                  badge={micConnected ? '● Подключён' : 'Ожидание подключения'}
+                />
+              )}
+              <QrCodeBox
+                url={juryUrl}
+                title="👨‍⚖️ Пульт жюри"
+                subtitle="Для судей в зале (с любого телефона)"
+                badge={`PIN: ${juryPin}`}
+              />
+            </div>
+          </div>
+        )}
+
+        {phase === 'ready_to_sing' && currentPerf && (
+          <div className="max-w-3xl w-full text-center space-y-6">
+            <div className="inline-block px-4 py-1.5 rounded-full bg-amber-400/20 border border-amber-300/40 text-amber-200 font-bold text-sm">
+              Участник №{currentPerf.performance_order || 1}
+            </div>
+            <h2 className="text-5xl md:text-6xl font-black text-white">
+              {currentPerf.participant_name}
+            </h2>
+            {currentPerf.track && (
+              <div className="bg-white/10 border border-white/15 rounded-2xl p-6 max-w-xl mx-auto">
+                <div className="text-xs uppercase tracking-widest text-purple-300">Композиция</div>
+                <div className="text-2xl font-bold mt-1">{currentPerf.track.title}</div>
+                <div className="text-lg text-purple-200">{currentPerf.track.artist}</div>
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={handleStartPerformance}
+              className="px-8 py-4 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xl shadow-2xl transition"
+            >
+              ▶️ Начать выступление и запись
+            </button>
+          </div>
+        )}
+
+        {phase === 'performing' && currentPerf && (
+          <div className="max-w-5xl w-full h-full flex flex-col items-center justify-center gap-4">
+            <div className="flex items-center gap-3">
+              {isRecordingVocal && (
+                <span className="px-3 py-1 rounded-full bg-rose-600/30 border border-rose-400 text-rose-200 text-xs font-bold animate-pulse">
+                  ● ИДЁТ ЗАПИСЬ ВОКАЛА ДЛЯ ИИ
+                </span>
+              )}
+              <span className="text-sm text-purple-200 font-semibold">
+                {currentPerf.participant_name} — {currentPerf.track?.title}
+              </span>
+            </div>
+
+            {backingSrc && backingMode === 'video' && (
+              <video
+                ref={backingVideoRef}
+                src={backingSrc}
+                className="max-h-64 rounded-2xl shadow-2xl border border-white/15"
+                onTimeUpdate={(e) => setCurrentSec(e.currentTarget.currentTime)}
+                onEnded={handleFinishPerformance}
+              />
+            )}
+
+            <div
+              ref={teleprompterRef}
+              className="relative flex-1 w-full bg-black/40 border border-white/10 rounded-3xl px-6 py-8 overflow-y-auto scroll-smooth text-center"
+            >
+              {lyricsLines.length === 0 ? (
+                <div className="h-full flex items-center justify-center text-2xl font-bold text-purple-200">
+                  🎶 {currentPerf.track?.artist} — {currentPerf.track?.title}
+                </div>
+              ) : (
+                <div className="space-y-5 max-w-3xl mx-auto pt-6 pb-36">
+                  {lyricsLines.map((line, idx) => {
+                    const isCur = idx === activeLineIndex;
+                    const isNext = idx === activeLineIndex + 1;
+                    const isPast = activeLineIndex >= 0 && idx < activeLineIndex;
+                    return (
+                      <p
+                        key={idx}
+                        ref={(el) => {
+                          lineRefs.current[idx] = el;
+                        }}
+                        className={`transition-all duration-300 ease-out transform ${
+                          isCur
+                            ? 'text-4xl md:text-5xl font-black text-amber-300 scale-105 translate-y-0 drop-shadow-[0_0_20px_rgba(251,191,36,0.45)]'
+                            : isNext
+                              ? 'text-2xl md:text-3xl text-white font-bold translate-y-0 opacity-95'
+                              : isPast
+                                ? 'text-xl text-white/30 -translate-y-0.5'
+                                : 'text-2xl text-white/60 font-medium translate-y-1'
+                        }`}
+                      >
+                        {line.text}
+                      </p>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {(phase === 'scoring' || phase === 'performance_result') && currentPerf && (
+          <div className="max-w-4xl w-full space-y-6 text-center">
+            <h2 className="text-3xl md:text-4xl font-black">{currentPerf.participant_name}</h2>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="bg-purple-900/40 border border-purple-400/30 rounded-2xl p-6">
+                <div className="text-sm text-purple-200 font-semibold">🤖 ИИ-вокальный эксперт</div>
+                 {uploadingWav || currentPerf.status === 'scoring' ? (
+                  <div className="text-xl font-bold text-amber-300 mt-4 animate-pulse">
+                    Анализ нот и ритма...
+                  </div>
+                ) : currentPerf.status === 'error' ? (
+                  <div className="text-xs text-rose-300 bg-rose-950/50 border border-rose-500/30 rounded-xl p-3 mt-3 text-left">
+                    <div className="font-bold mb-1">Ошибка оценки ИИ:</div>
+                    <div>{currentPerf.ai_score_details?.error || 'Неизвестная ошибка воркера'}</div>
+                  </div>
+                ) : currentPerf.ai_score !== null ? (
+                  <>
+                    <div className="text-5xl font-black text-purple-300 mt-2">
+                      {Number(currentPerf.ai_score).toFixed(2)}
+                    </div>
+                    {currentPerf.ai_score_details && !currentPerf.ai_score_details.error && (
+                      <div className="text-xs text-purple-200 mt-3 space-y-1">
+                        <div>
+                          Попадание в ноты:{' '}
+                          {Math.round((currentPerf.ai_score_details.pitch_accuracy || 0) * 100)}%
+                        </div>
+                        <div>
+                          Ритм:{' '}
+                          {Math.round((currentPerf.ai_score_details.timing_accuracy || 0) * 100)}%
+                        </div>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div className="text-sm text-gray-400 mt-4">Нет записи или MIDI-эталона</div>
+                )}
+
+              </div>
+              <div className="bg-blue-900/40 border border-blue-400/30 rounded-2xl p-6">
+                <div className="text-sm text-blue-200 font-semibold">
+                  👨‍⚖️ Оценки жюри ({currentPerf.jury_scores?.length || 0}/
+                  {data.voice_session.jury_count || 3})
+                </div>
+                <div className="text-5xl font-black text-blue-300 mt-2">
+                  {Number(currentPerf.jury_total_score).toFixed(1)}
+                </div>
+                <div className="mt-3 space-y-1 text-xs text-left">
+                  {(currentPerf.jury_scores || []).map((js) => (
+                    <div key={js.id} className="flex justify-between bg-black/25 px-2.5 py-1 rounded">
+                      <span>
+                        №{js.juror_number} {js.juror_name}
+                      </span>
+                      <span className="font-bold text-amber-300">
+                        {Number(js.score).toFixed(1)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="bg-emerald-900/40 border border-emerald-400/30 rounded-2xl p-6 flex flex-col justify-center">
+                <div className="text-sm text-emerald-200 font-semibold">🏆 Итоговый балл</div>
+                <div className="text-6xl font-black text-emerald-300 mt-2">
+                  {Number(currentPerf.total_score).toFixed(2)}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {phase === 'leaderboard' && (
+          <div className="max-w-3xl w-full space-y-4">
+            <h2 className="text-4xl font-black text-center mb-4">🏆 Итоговая таблица лидеров</h2>
+            {leaderboard.map((item, idx) => (
+              <div
+                key={item.id}
+                className={`p-4 rounded-2xl border flex items-center justify-between ${
+                  idx === 0
+                    ? 'bg-amber-500/20 border-amber-400 shadow-lg'
+                    : 'bg-white/10 border-white/15'
+                }`}
+              >
+                <div className="flex items-center gap-4">
+                  <span className="text-2xl font-black w-10 text-center">
+                    {idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : `#${idx + 1}`}
+                  </span>
+                  <div>
+                    <div className="text-xl font-bold">{item.participant_name}</div>
+                    <div className="text-xs text-purple-200">
+                      {item.track ? `${item.track.artist} — ${item.track.title}` : ''}
+                    </div>
+                  </div>
+                </div>
+                <div className="text-right">
+                  <div className="text-2xl font-black text-amber-300">
+                    {Number(item.total_score).toFixed(2)}
+                  </div>
+                  <div className="text-xs text-gray-300">
+                    ИИ: {item.ai_score !== null ? Number(item.ai_score).toFixed(1) : '—'} • Жюри:{' '}
+                    {Number(item.jury_total_score).toFixed(1)}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </main>
+
+      {/* Нижний пульт управления ведущего */}
+      <footer className="px-6 py-3 bg-black/50 border-t border-white/10 flex flex-wrap items-center justify-between gap-3 shrink-0">
+        <div className="flex items-center gap-2 overflow-x-auto max-w-xl">
+          {performances.map((p, idx) => (
+            <button
+              key={p.id}
+              type="button"
+              onClick={() => handleSelectParticipant(p)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold shrink-0 transition ${
+                currentPerf?.id === p.id
+                  ? 'bg-purple-600 text-white'
+                  : 'bg-white/10 text-gray-300 hover:bg-white/20'
+              }`}
+            >
+              {idx + 1}. {p.participant_name}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <select
+            value={backingMode}
+            onChange={(e) => setBackingMode(e.target.value as 'minus' | 'full' | 'video')}
+            className="bg-slate-800 border border-white/15 rounded-lg px-2.5 py-1.5 text-xs text-white"
+          >
+            <option value="minus">Минусовка</option>
+            <option value="full">Оригинал</option>
+            <option value="video">Видеоклип</option>
+          </select>
+
+          <button
+            type="button"
+            onClick={() => changePhase('lobby')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold ${
+              phase === 'lobby' ? 'bg-blue-600' : 'bg-white/10 hover:bg-white/20'
+            }`}
+          >
+            QR-коды
+          </button>
+
+          {!isPlaying ? (
+            <button
+              type="button"
+              onClick={handleStartPerformance}
+              disabled={!currentPerf}
+              className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-bold"
+            >
+              ▶️ Старт песни
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleFinishPerformance}
+              className="px-4 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-xs font-bold"
+            >
+              ⏹️ Стоп и оценка
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => changePhase('scoring')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold ${
+              phase === 'scoring' ? 'bg-amber-600' : 'bg-white/10 hover:bg-white/20'
+            }`}
+          >
+            Оценки
+          </button>
+
+          <button
+            type="button"
+            onClick={() => changePhase('leaderboard')}
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold ${
+              phase === 'leaderboard' ? 'bg-amber-500 text-slate-950' : 'bg-white/10 hover:bg-white/20'
+            }`}
+          >
+            🏆 Финал
+          </button>
+        </div>
+      </footer>
+    </div>
+  );
+}

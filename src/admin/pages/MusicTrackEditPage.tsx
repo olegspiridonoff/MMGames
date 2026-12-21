@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { api } from '../../shared/utils/api';
 import { useAuth } from '../hooks/useAuth';
+import VoiceKaraokeEditor from '../components/Music/VoiceKaraokeEditor';
+
 
 interface Theme {
   id: number;
@@ -39,6 +41,11 @@ export default function MusicTrackEditPage() {
   const [album, setAlbum] = useState('');
   const [releaseYear, setReleaseYear] = useState('');
   const [fullTrackPath, setFullTrackPath] = useState<string | null>(null);
+  const [minusPath, setMinusPath] = useState<string | null>(null);
+  const [midiFullPath, setMidiFullPath] = useState<string | null>(null);
+  const [subtitlePath, setSubtitlePath] = useState<string | null>(null);
+  const [subtitleContent, setSubtitleContent] = useState<string | null>(null);
+
 
   const [allThemes, setAllThemes] = useState<Theme[]>([]);
   const [selectedThemeIds, setSelectedThemeIds] = useState<number[]>([]);
@@ -95,6 +102,10 @@ export default function MusicTrackEditPage() {
       setAlbum(t.album || '');
       setReleaseYear(t.release_year ? String(t.release_year) : '');
       setFullTrackPath(t.full_track_path || null);
+      setMinusPath(t.minus_path || null);
+      setMidiFullPath(t.midi_full_path || null);
+      setSubtitlePath(t.subtitle_path || null);
+      setSubtitleContent(t.subtitle_content || null);
       setSelectedThemeIds((t.themes || []).map((th: Theme) => th.id));
       setQuestions(t.questions || []);
       setAllThemes(themesRes.data || []);
@@ -438,7 +449,17 @@ export default function MusicTrackEditPage() {
           </div>
         )}
       </div>
-
+      <VoiceKaraokeEditor
+        trackId={Number(id)}
+        canEdit={canEdit}
+        isHost={isHost}
+        fullTrackPath={fullTrackPath}
+        minusPath={minusPath}
+        midiFullPath={midiFullPath}
+        subtitlePath={subtitlePath}
+        initialSubtitleContent={subtitleContent}
+        onUpdated={loadTrack}
+      />
 
       {/* 3. Вопросы для Квиза */}
       <div className="card p-6 space-y-4">

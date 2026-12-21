@@ -70,6 +70,12 @@ $router->get('/api/v1/game-sessions/{session_key}', function (Request $request, 
     Response::success($session);
 });
 
+// Шоу Голос: публичные маршруты для игры, Live-микрофона (WebRTC) и жюри
+$router->get('/api/v1/game/voice/{session_key}', [VoiceShowController::class, 'publicGameData']);
+$router->post('/api/v1/game/voice/{session_key}/mic-signal', [VoiceShowController::class, 'micSignal']);
+$router->post('/api/v1/game/voice/{session_key}/performances/{id}/upload-mic-audio', [VoiceShowController::class, 'uploadMicAudio']);
+$router->post('/api/v1/game/voice/{session_key}/jury-score', [VoiceShowController::class, 'publicJuryScore']);
+
 // ============================================================
 // АВТОРИЗАЦИЯ (публичные маршруты)
 // ============================================================
@@ -80,9 +86,7 @@ $router->post('/api/v1/auth/reset-password', [AuthController::class, 'resetPassw
 $router->post('/api/v1/auth/logout', [AuthController::class, 'logout']);
 $router->get('/api/v1/auth/check', [AuthController::class, 'check']);
 $router->post('/api/v1/auth/jury', [AuthController::class, 'juryAuth']);
-
-
-
+$router->post('/api/v1/game/voice/{session_key}/state', [VoiceShowController::class, 'updatePublicGameState']);
 // ============================================================
 // ЗАЩИЩЁННЫЕ МАРШРУТЫ (требуют Bearer-токен)
 // ============================================================
@@ -91,14 +95,13 @@ $router->group('/api/v1', function (Router $router) {
 
     // ---------- Настройки ----------
     $router->put('/settings', [SettingsController::class, 'update']);
-	
-	// ---------- Ведущие (пользователи) ----------
-	$router->get('/users', [UsersController::class, 'index']);
-	$router->post('/users', [UsersController::class, 'store']);
-	$router->put('/users/{id}', [UsersController::class, 'update']);
-	$router->post('/users/{id}/reset-link', [UsersController::class, 'generateResetLink']);
-	$router->delete('/users/{id}', [UsersController::class, 'destroy']);
 
+    // ---------- Ведущие (пользователи) ----------
+    $router->get('/users', [UsersController::class, 'index']);
+    $router->post('/users', [UsersController::class, 'store']);
+    $router->put('/users/{id}', [UsersController::class, 'update']);
+    $router->post('/users/{id}/reset-link', [UsersController::class, 'generateResetLink']);
+    $router->delete('/users/{id}', [UsersController::class, 'destroy']);
 
     // ---------- Медиа ----------
     $router->delete('/media/{type}/{filename}', [MediaController::class, 'delete']);
@@ -125,11 +128,10 @@ $router->group('/api/v1', function (Router $router) {
     $router->post('/music-tracks/{id}/midi/recut', [MusicTracksController::class, 'recutMidi']);
     $router->post('/music-tracks/{id}/publish', [MusicTracksController::class, 'publish']);
 
-
     // ---------- Фильмы ----------
     $router->get('/movies', [MoviesController::class, 'index']);
-	$router->get('/movies/library/browse', [MoviesController::class, 'browseLibrary']);
-	$router->get('/movies/library/probe', [MoviesController::class, 'probeLibraryVideo']);
+    $router->get('/movies/library/browse', [MoviesController::class, 'browseLibrary']);
+    $router->get('/movies/library/probe', [MoviesController::class, 'probeLibraryVideo']);
     $router->get('/movies/{id}', [MoviesController::class, 'show']);
     $router->post('/movies', [MoviesController::class, 'store']);
     $router->put('/movies/{id}', [MoviesController::class, 'update']);
@@ -141,24 +143,18 @@ $router->group('/api/v1', function (Router $router) {
     $router->post('/movies/{id}/upload/screenshot', [MoviesController::class, 'uploadScreenshot']);
     $router->post('/movies/{id}/publish', [MoviesController::class, 'publish']);
 
-
-
     // ---------- Вопросы квиза ----------
     $router->get('/quiz-questions', [QuizController::class, 'listQuestions']);
     $router->post('/quiz-questions/music', [QuizController::class, 'createMusicQuestion']);
     $router->post('/quiz-questions/movie', [QuizController::class, 'createMovieQuestion']);
     $router->put('/quiz-questions/{id}', [QuizController::class, 'updateQuestion']);
     $router->delete('/quiz-questions/{id}', [QuizController::class, 'deleteQuestion']);
-	$router->post('/quiz-questions/{id}/upload-media', [QuizController::class, 'uploadQuestionMedia']);
+    $router->post('/quiz-questions/{id}/upload-media', [QuizController::class, 'uploadQuestionMedia']);
     $router->delete('/quiz-questions/{id}/media', [QuizController::class, 'deleteQuestionMedia']);
-
     $router->post('/quiz-sessions/{id}/upload-bg', [QuizController::class, 'uploadBackground']);
     $router->post('/quiz-sessions/{id}/upload-victory', [QuizController::class, 'uploadVictoryMedia']);
     $router->post('/quiz-sessions/{id}/upload-bg-music', [QuizController::class, 'uploadBackgroundMusic']);
     $router->delete('/quiz-sessions/{id}/bg-music', [QuizController::class, 'deleteBackgroundMusic']);
-
-	
-
 
     // ---------- Сессии квиза ----------
     $router->get('/quiz-sessions', [QuizController::class, 'listSessions']);
@@ -170,7 +166,6 @@ $router->group('/api/v1', function (Router $router) {
     $router->get('/quiz-sessions/{id}/print-blanks', [QuizController::class, 'printBlanks']);
     $router->post('/quiz-session-rounds/{id}/questions', [QuizController::class, 'addRoundQuestion']);
     $router->delete('/quiz-session-questions/{id}', [QuizController::class, 'deleteRoundQuestion']);
-
 
     // ---------- Лото ----------
     $router->get('/lotto-sessions', [LottoController::class, 'index']);
@@ -214,8 +209,12 @@ $router->group('/api/v1', function (Router $router) {
     $router->put('/voice-performances/{id}', [VoiceShowController::class, 'updatePerformance']);
     $router->delete('/voice-performances/{id}', [VoiceShowController::class, 'deletePerformance']);
     $router->post('/voice-performances/{id}/upload-audio', [VoiceShowController::class, 'uploadAudio']);
+    $router->get('/voice-performances/{id}/score-status', [VoiceShowController::class, 'scoreStatus']);
     $router->post('/voice-performances/{id}/jury-score', [VoiceShowController::class, 'addJuryScore']);
     $router->get('/voice-sessions/{id}/leaderboard', [VoiceShowController::class, 'leaderboard']);
+
+
+
 
     // ---------- Игровые сессии (защищённые операции) ----------
     $router->post('/game-sessions', [GameController::class, 'create']);

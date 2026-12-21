@@ -1,73 +1,124 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-score_vocal.py — Оценка вокала (F0 extraction + scoring).
-
-Использование:
-    python score_vocal.py --reference <midi_path> --vocal <wav_path> [--sample-rate 22050] [--output-json]
-
-Алгоритм:
-1. Загрузка WAV через librosa.
-2. Извлечение F0 через librosa.pyin.
-3. Конвертация в MIDI-ноты.
-4. Извлечение эталонной мелодии из MIDI.
-5. Выравнивание по времени (линейное).
-6. Расчёт метрик: pitch_accuracy, timing_accuracy, coverage.
-7. Итоговый балл 1.0–10.0.
-8. Вывод JSON в stdout.
-
-Октавная инвариантность: при сравнении питча учитываем сдвиг ±12 полутонов,
-чтобы мужской и женский вокал оценивались одинаково справедливо.
-"""
-
 import argparse
 import json
 import os
 import sys
+import wave
 from typing import List, Tuple, Optional
 
 try:
-    import librosa
     import numpy as np
     import pretty_midi
 except ImportError as e:
     print(json.dumps({
         'success': False,
         'data': None,
-        'error': f'Dependency not installed: {e}. Run: pip install librosa pretty_midi numpy scipy'
+        'error': f'Dependency not installed: {e}. Python={sys.executable}'
     }), file=sys.stdout)
     sys.exit(10)
 
 
 def extract_vocal_pitch(wav_path: str, sample_rate: int = 22050) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
-    Извлечь F0 (основной тон) из вокальной записи.
-    
-    Returns:
-        (f0, voiced_flags, times) — частоты, флаги вокализации, временные метки
+    Извлечь F0 (основной тон) из вокальной записи с помощью алгоритма YIN на чистом numpy + wave.
     """
-    # Загрузка аудио
-    y, sr = librosa.load(wav_path, sr=sample_rate, mono=True)
-    
-    # Нормализация
-    y = librosa.util.normalize(y)
-    
-    # Highpass фильтр (отсекаем шум ниже 80 Hz)
-    y = librosa.effects.preemphasis(y)
-    
-    # Извлечение F0 через pyin
-    f0, voiced_flags, voicing_probs = librosa.pyin(
-        y,
-        fmin=librosa.note_to_hz('C2'),  # ~65 Hz
-        fmax=librosa.note_to_hz('C7'),  # ~2093 Hz
-        sr=sr,
-        frame_length=2048,
-        hop_length=512
-    )
-    
-    # Временные метки
-    times = librosa.times_like(f0, sr=sr, hop_length=512)
-    
+    with wave.open(wav_path, 'rb') as wf:
+        num_channels = wf.getnchannels()
+        sampwidth = wf.getsampwidth()
+        sr = wf.getframerate()
+        raw_bytes = wf.readframes(wf.getnframes())
+
+    if sampwidth == 2:
+        data = np.frombuffer(raw_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+    elif sampwidth == 4:
+        data = np.frombuffer(raw_bytes, dtype=np.int32).astype(np.float32) / 2147483648.0
+    elif sampwidth == 1:
+        data = (np.frombuffer(raw_bytes, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
+    else:
+        raise ValueError(f'Unsupported WAV sample width: {sampwidth}')
+
+    if num_channels > 1:
+        y = np.mean(data.reshape(-1, num_channels), axis=1)
+    else:
+        y = data
+
+    if sr != sample_rate and len(y) > 1:
+        new_len = int(round(len(y) * float(sample_rate) / float(sr)))
+        x_old = np.linspace(0.0, 1.0, len(y), endpoint=False)
+        x_new = np.linspace(0.0, 1.0, new_len, endpoint=False)
+        y = np.interp(x_new, x_old, y).astype(np.float32)
+        sr = sample_rate
+
+    if len(y) < 2048:
+        return np.array([]), np.array([]), np.array([])
+
+    y = y - float(np.mean(y))
+    max_val = float(np.max(np.abs(y)))
+    if max_val > 1e-6:
+        y = y / max_val
+
+    kernel = np.ones(5, dtype=np.float32) / 5.0
+    y = np.convolve(y, kernel, mode='same').astype(np.float32)
+
+    frame_length = 2048
+    hop_length = 512
+    fmin = 65.41
+    fmax = 1046.50
+
+    min_lag = max(2, int(sr / fmax))
+    max_lag = min(frame_length // 2, int(sr / fmin))
+
+    num_frames = 1 + (len(y) - frame_length) // hop_length
+    f0 = np.zeros(num_frames, dtype=np.float32)
+    voiced_flags = np.zeros(num_frames, dtype=np.float32)
+
+    rms_all = float(np.sqrt(np.mean(y ** 2)))
+    energy_threshold = max(0.015, rms_all * 0.25)
+
+    for i in range(num_frames):
+        start = i * hop_length
+        frame = y[start:start + frame_length]
+        rms = float(np.sqrt(np.mean(frame ** 2)))
+        if rms < energy_threshold:
+            continue
+
+        w = frame[:frame_length // 2]
+        n = len(w)
+        fft_size = 1 << (2 * n - 1).bit_length()
+        fft_frame = np.fft.rfft(frame, n=fft_size)
+        fft_w = np.fft.rfft(w, n=fft_size)
+        acf = np.fft.irfft(fft_frame * np.conj(fft_w), n=fft_size)[:max_lag + 1]
+
+        energy_w = float(np.sum(w ** 2))
+        cum_sq = np.concatenate(([0.0], np.cumsum(frame ** 2)))
+        energy_shifted = cum_sq[n:n + max_lag + 1] - cum_sq[:max_lag + 1]
+
+        d = energy_w + energy_shifted - 2.0 * acf
+        d[0] = 0.0
+
+        cmnd = np.ones_like(d)
+        running_sum = np.cumsum(d[1:])
+        lags = np.arange(1, len(d), dtype=np.float32)
+        valid = running_sum > 1e-8
+        cmnd[1:][valid] = d[1:][valid] * lags[valid] / running_sum[valid]
+
+        search = cmnd[min_lag:max_lag]
+        below = np.where(search < 0.20)[0]
+        if len(below) > 0:
+            tau = int(below[0]) + min_lag
+            while tau + 1 < max_lag and cmnd[tau + 1] < cmnd[tau]:
+                tau += 1
+            if 1 <= tau < len(cmnd) - 1:
+                s0, s1, s2 = cmnd[tau - 1], cmnd[tau], cmnd[tau + 1]
+                denom = 2.0 * (s0 - 2.0 * s1 + s2)
+                delta = (s0 - s2) / denom if abs(denom) > 1e-8 else 0.0
+                tau_refined = tau + max(-0.5, min(0.5, delta))
+            else:
+                tau_refined = float(tau)
+
+            f0[i] = float(sr) / tau_refined
+            voiced_flags[i] = float(max(0.0, min(1.0, 1.0 - cmnd[tau])))
+
+    times = (np.arange(num_frames) * hop_length + frame_length / 2.0) / float(sr)
     return f0, voiced_flags, times
 
 

@@ -24,6 +24,7 @@ public/api/src/Controllers/MusicTracksController.php
 public/api/src/Controllers/QuizController.php
 public/api/src/Controllers/SettingsController.php
 public/api/src/Controllers/ThemesController.php
+public/api/src/Controllers/UsersController.php
 public/api/src/Controllers/VoiceShowController.php
 public/api/src/Core/Database.php
 public/api/src/Core/FileUploader.php
@@ -49,7 +50,9 @@ src/admin/pages/MusicTrackEditPage.tsx
 src/admin/pages/MusicTracksPage.tsx
 src/admin/pages/QuizBuilderPage.tsx
 src/admin/pages/ThemesPage.tsx
+src/admin/pages/UsersPage.tsx
 src/game/components/BackgroundEffects.tsx
+src/game/components/ScaleToScreen.tsx
 src/game/pages/QuizGameScreen.tsx
 src/index.css
 src/main.tsx

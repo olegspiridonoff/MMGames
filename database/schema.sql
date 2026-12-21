@@ -1,11 +1,32 @@
 -- ============================================================
 -- Музыкальные и Киноигры — Схема базы данных (MySQL 8.0+)
 -- Движок: InnoDB | Кодировка: utf8mb4 | Collation: utf8mb4_unicode_ci
--- Версия: 1.1
+-- Версия: 1.2 (актуализировано под продакшн + Шоу Голос)
 -- ============================================================
 
 SET NAMES utf8mb4;
 SET FOREIGN_KEY_CHECKS = 0;
+
+-- ============================================================
+-- 0. ПОЛЬЗОВАТЕЛИ (Администратор и Ведущие)
+-- ============================================================
+
+DROP TABLE IF EXISTS `users`;
+CREATE TABLE `users` (
+    `id`                INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `login`             VARCHAR(100) NOT NULL,
+    `email`             VARCHAR(255) NOT NULL,
+    `display_name`      VARCHAR(255) NOT NULL,
+    `password_hash`     VARCHAR(255) NOT NULL,
+    `role`              ENUM('admin', 'host') NOT NULL DEFAULT 'host',
+    `is_active`         TINYINT(1) NOT NULL DEFAULT 1,
+    `reset_token`       VARCHAR(128) NULL,
+    `reset_expires_at`  DATETIME NULL,
+    `created_at`        TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_login` (`login`),
+    UNIQUE KEY `uk_email` (`email`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ============================================================
 -- 1. СПРАВОЧНИК ТЕМ
@@ -35,6 +56,8 @@ CREATE TABLE `themes` (
 DROP TABLE IF EXISTS `music_tracks`;
 CREATE TABLE `music_tracks` (
     `id`                  INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `created_by_user_id`  INT UNSIGNED NULL,
+    `is_public`           TINYINT(1) NOT NULL DEFAULT 1,
     `title`               VARCHAR(500) NOT NULL,
     `artist`              VARCHAR(500) NOT NULL,
     `album`               VARCHAR(500) NULL,
@@ -67,7 +90,6 @@ CREATE TABLE `music_tracks` (
     INDEX `idx_has_melody` (`has_melody_midi`),
     INDEX `idx_has_voice` (`has_voice_show`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
 -- ============================================================
 -- 3. СВЯЗЬ ТРЕКОВ И ТЕМ (M:N)
 -- ============================================================
@@ -93,10 +115,13 @@ CREATE TABLE `music_track_questions` (
     `question_text`       TEXT NOT NULL,
     `answer_text`         VARCHAR(1000) NOT NULL,
     `answer_options`      JSON NULL,
-    `answer_type`         ENUM('text', 'multiple_choice') DEFAULT 'text',
+    `answer_type`         ENUM('text', 'single_choice', 'multiple_choice') NOT NULL DEFAULT 'text',
     `timecode_start`      DECIMAL(10,2) NULL,
     `timecode_end`        DECIMAL(10,2) NULL,
     `host_comment`        TEXT NULL,
+    `media_type`          ENUM('none', 'image', 'video') NOT NULL DEFAULT 'none',
+    `media_path`          VARCHAR(500) NULL,
+    `auto_play_track`     TINYINT(1) NOT NULL DEFAULT 1,
     `difficulty`          TINYINT UNSIGNED DEFAULT 1,
     `sort_order`          INT UNSIGNED DEFAULT 0,
     `created_at`          DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -131,6 +156,8 @@ CREATE TABLE `music_track_midi_cuts` (
 DROP TABLE IF EXISTS `movies`;
 CREATE TABLE `movies` (
     `id`                  INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `created_by_user_id`  INT UNSIGNED NULL,
+    `is_public`           TINYINT(1) NOT NULL DEFAULT 1,
     `title`               VARCHAR(500) NOT NULL,
     `director`            VARCHAR(500) NULL,
     `main_cast`           TEXT NULL,
@@ -156,7 +183,6 @@ CREATE TABLE `movies` (
     INDEX `idx_has_quiz` (`has_quiz_questions`),
     INDEX `idx_has_lotto` (`has_lotto_entry`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
 -- ============================================================
 -- 7. СВЯЗЬ ФИЛЬМОВ И ТЕМ (M:N)
 -- ============================================================
@@ -182,11 +208,14 @@ CREATE TABLE `movie_questions` (
     `question_text`       TEXT NOT NULL,
     `answer_text`         VARCHAR(1000) NOT NULL,
     `answer_options`      JSON NULL,
-    `answer_type`         ENUM('text', 'multiple_choice') DEFAULT 'text',
+    `answer_type`         ENUM('text', 'single_choice', 'multiple_choice') DEFAULT 'text',
     `timecode_start`      DECIMAL(10,2) NULL,
     `timecode_end`        DECIMAL(10,2) NULL,
     `screenshot_path`     VARCHAR(1000) NULL,
+    `media_type`          ENUM('none', 'image', 'video') DEFAULT 'none',
+    `media_path`          VARCHAR(1000) NULL,
     `host_comment`        TEXT NULL,
+    `auto_play_clip`      TINYINT(1) DEFAULT 1,
     `difficulty`          TINYINT UNSIGNED DEFAULT 1,
     `sort_order`          INT UNSIGNED DEFAULT 0,
     `created_at`          DATETIME DEFAULT CURRENT_TIMESTAMP,
@@ -263,17 +292,18 @@ CREATE TABLE `jeopardy_questions` (
 
 DROP TABLE IF EXISTS `quiz_sessions`;
 CREATE TABLE `quiz_sessions` (
-    `id`              INT UNSIGNED NOT NULL AUTO_INCREMENT,
-    `name`            VARCHAR(500) NOT NULL,
-    `type`            ENUM('music', 'movie') NOT NULL,
-    `config`          JSON NOT NULL,
-    `status`          ENUM('draft', 'ready', 'in_progress', 'finished') DEFAULT 'draft',
-    `created_at`      DATETIME DEFAULT CURRENT_TIMESTAMP,
-    `updated_at`      DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    `id`                  INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `created_by_user_id`  INT UNSIGNED NULL,
+    `is_public`           TINYINT(1) NOT NULL DEFAULT 1,
+    `name`                VARCHAR(500) NOT NULL,
+    `type`                ENUM('music', 'movie') NOT NULL,
+    `config`              JSON NOT NULL,
+    `status`              ENUM('draft', 'ready', 'in_progress', 'finished') DEFAULT 'draft',
+    `created_at`          DATETIME DEFAULT CURRENT_TIMESTAMP,
+    `updated_at`          DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     PRIMARY KEY (`id`),
     INDEX `idx_type_status` (`type`, `status`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
 -- ============================================================
 -- 13. РАУНДЫ СЕССИИ КВИЗА
 -- ============================================================
@@ -351,20 +381,6 @@ CREATE TABLE `melody_sessions` (
     `id`              INT UNSIGNED NOT NULL AUTO_INCREMENT,
     `name`            VARCHAR(500) NOT NULL,
     `config`          JSON NOT NULL,
-    -- Структура config JSON:
-    -- {
-    --   "round1": { "name": "Тур 1", "categories": [
-    --     { "name": "Категория 1", "track_ids": [1, 2, 3, 4] },
-    --     { "name": "Категория 2", "track_ids": [5, 6, 7, 8] },
-    --     ...
-    --   ]},
-    --   "round2": { "name": "Тур 2", "categories": [...] },
-    --   "round3": { "name": "Тур 3 (Торги)", "tracks": [
-    --     { "track_id": 5, "min_notes": 7, "max_notes": 3 },
-    --     ...
-    --   ]},
-    --   "supergame": { "name": "Суперигра", "track_ids": [...], "time_limit": 30 }
-    -- }
     `status`          ENUM('draft', 'ready', 'in_progress', 'finished') DEFAULT 'draft',
     `created_at`      DATETIME DEFAULT CURRENT_TIMESTAMP,
     `updated_at`      DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -378,15 +394,19 @@ CREATE TABLE `melody_sessions` (
 
 DROP TABLE IF EXISTS `voice_sessions`;
 CREATE TABLE `voice_sessions` (
-    `id`              INT UNSIGNED NOT NULL AUTO_INCREMENT,
-    `name`            VARCHAR(500) NOT NULL,
-    `config`          JSON NOT NULL,
-    `jury_pin`        CHAR(4) NULL,
-    `status`          ENUM('draft', 'ready', 'in_progress', 'finished') DEFAULT 'draft',
-    `created_at`      DATETIME DEFAULT CURRENT_TIMESTAMP,
-    `updated_at`      DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    `id`                  INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `created_by_user_id`  INT UNSIGNED NULL,
+    `is_public`           TINYINT(1) NOT NULL DEFAULT 1,
+    `name`                VARCHAR(500) NOT NULL,
+    `config`              JSON NOT NULL,
+    `jury_pin`            CHAR(4) NULL,
+    `jury_count`          TINYINT UNSIGNED NOT NULL DEFAULT 3,
+    `status`              ENUM('draft', 'ready', 'in_progress', 'finished') DEFAULT 'draft',
+    `created_at`          DATETIME DEFAULT CURRENT_TIMESTAMP,
+    `updated_at`          DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     PRIMARY KEY (`id`),
-    INDEX `idx_status` (`status`)
+    INDEX `idx_status` (`status`),
+    INDEX `idx_voice_creator` (`created_by_user_id`, `is_public`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- ============================================================
@@ -399,13 +419,14 @@ CREATE TABLE `voice_performances` (
     `voice_session_id`        INT UNSIGNED NOT NULL,
     `participant_name`        VARCHAR(255) NOT NULL,
     `music_track_id`          INT UNSIGNED NOT NULL,
+    `lyrics_text`             MEDIUMTEXT NULL,
     `performance_order`       TINYINT UNSIGNED DEFAULT 0,
     `ai_score`                DECIMAL(4,2) NULL,
     `ai_score_details`        JSON NULL,
     `jury_total_score`        DECIMAL(6,2) DEFAULT 0.00,
     `total_score`             DECIMAL(6,2) DEFAULT 0.00,
     `recorded_audio_path`     VARCHAR(1000) NULL,
-    `status`                  ENUM('pending', 'recording', 'scored') DEFAULT 'pending',
+    `status`                  ENUM('pending', 'recording', 'scoring', 'scored', 'error') NOT NULL DEFAULT 'pending',
     `created_at`              DATETIME DEFAULT CURRENT_TIMESTAMP,
     `updated_at`              DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     PRIMARY KEY (`id`),

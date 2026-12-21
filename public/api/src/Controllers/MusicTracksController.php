@@ -131,15 +131,24 @@ class MusicTracksController
             Response::notFound('Music track not found');
             return;
         }
-		
-		//Проверка доступа
-		$auth = $this->getAuthContext($request);
+
+        // Проверка доступа
+        $auth = $this->getAuthContext($request);
         if ($auth['role'] === 'host' && (int) $track['is_public'] !== 1 && (int) $track['created_by_user_id'] !== $auth['user_id']) {
-			Response::error('Нет доступа к приватному треку другого ведущего', 403);
-			return;
+            Response::error('Нет доступа к приватному треку другого ведущего', 403);
+            return;
         }
         $track['can_edit'] = $this->canModifyTrack($auth, $track);
 
+        // Читаем содержимое файла субтитров (.lrc, .srt, .kar) для редактора
+        $track['subtitle_content'] = null;
+        if (!empty($track['subtitle_path'])) {
+            $uploader = new FileUploader();
+            $subFile = $uploader->urlToPath($track['subtitle_path']);
+            if ($subFile && file_exists($subFile)) {
+                $track['subtitle_content'] = $this->extractSubtitleText($subFile);
+            }
+        }
 
         // Тематики
         $track['themes'] = $db->fetchAll(
@@ -164,6 +173,7 @@ class MusicTracksController
 
         Response::success($track);
     }
+
 
     /**
      * POST /api/v1/music-tracks
@@ -325,7 +335,6 @@ class MusicTracksController
 
     /**
      * POST /api/v1/music-tracks/{id}/upload/track
-     * Загрузить полный трек (.mp3).
      */
     public function uploadTrack(Request $request, int $id): void
     {
@@ -334,7 +343,6 @@ class MusicTracksController
 
     /**
      * POST /api/v1/music-tracks/{id}/upload/video
-     * Загрузить видеоклип (.mp4).
      */
     public function uploadVideo(Request $request, int $id): void
     {
@@ -346,43 +354,19 @@ class MusicTracksController
         $this->uploadMedia($request, $id, 'video_clip_path', 'video', ['mp4']);
     }
 
-
     /**
      * POST /api/v1/music-tracks/{id}/upload/midi
-     * Загрузить MIDI + автонарезка через cut_midi.py.
      */
     public function uploadMidi(Request $request, int $id): void
     {
-        $auth = $this->getAuthContext($request);
-        if (!$this->canModifyTrack($auth, $track)) {
-            Response::error('Вы можете загружать файлы только в свои личные треки', 403);
-            return;
-        }
-
-        if (!$request->hasFile('file')) {
-            Response::error('No file uploaded', 400);
-            return;
-        }
-
-        $file = $request->file('file');
-        if ($auth['role'] === 'host' && in_array($dbField, ['full_track_path', 'minus_path'], true)) {
-            $maxHostAudio = 2 * 1024 * 1024; // 2 МБ
-            if ((int) ($file['size'] ?? 0) > $maxHostAudio) {
-                Response::error('Размер аудиофайла для ведущего не должен превышать 2 МБ', 422);
-                return;
-            }
-        }
-
-		
-		$db = Database::getInstance();
-
+        $db = Database::getInstance();
         $track = $db->fetch('SELECT * FROM music_tracks WHERE id = :id', [':id' => $id]);
         if (!$track) {
             Response::notFound('Music track not found');
             return;
         }
-		
-		if (!$this->canModifyTrack($this->getAuthContext($request), $track)) {
+
+        if (!$this->canModifyTrack($this->getAuthContext($request), $track)) {
             Response::error('Вы можете редактировать только свои личные треки', 403);
             return;
         }
@@ -395,33 +379,26 @@ class MusicTracksController
         $uploader = new FileUploader();
         $file = $request->file('file');
 
-        // Удаляем старый MIDI и нарезки
         if (!empty($track['midi_full_path'])) {
             $uploader->delete($track['midi_full_path']);
         }
         $db->execute('DELETE FROM music_track_midi_cuts WHERE music_track_id = :id', [':id' => $id]);
 
-        // Загружаем полный MIDI
-        $result = $uploader->upload($file, 'midi/full', ['mid', 'midi']);
+        $result = $uploader->upload($file, 'midi/full', ['mid', 'midi', 'kar']);
 
-        // Обновляем трек
         $db->execute(
             'UPDATE music_tracks SET midi_full_path = :path, has_melody_midi = 1 WHERE id = :id',
             [':path' => $result['url'], ':id' => $id]
         );
 
-        // Запускаем нарезку через Python
         $cuts = [];
         try {
             $runner = new WorkerRunner();
             $outputDir = $uploader->getUploadPath() . DIRECTORY_SEPARATOR . 'midi' . DIRECTORY_SEPARATOR . 'cuts';
-
             $cutResult = $runner->cutMidi($result['path'], $outputDir);
 
-            // Сохраняем нарезки в БД
             foreach ($cutResult['cuts'] as $cut) {
                 $cutUrl = '/uploads/midi/cuts/' . $cut['file'];
-
                 $db->insert(
                     'INSERT INTO music_track_midi_cuts (music_track_id, note_count, file_path) 
                      VALUES (:track_id, :note_count, :path)',
@@ -431,15 +408,12 @@ class MusicTracksController
                         ':path'       => $cutUrl,
                     ]
                 );
-
                 $cuts[] = [
                     'note_count' => $cut['note_count'],
                     'path'       => $cutUrl,
                 ];
             }
         } catch (\RuntimeException $e) {
-            // Если нарезка не удалась — не блокируем загрузку MIDI
-            //midi уже сохранён, нарезки можно сделать позже
             $cuts = ['error' => $e->getMessage()];
         }
 
@@ -451,21 +425,86 @@ class MusicTracksController
 
     /**
      * POST /api/v1/music-tracks/{id}/upload/minus
-     * Загрузить минусовку (.mp3/.wav).
+     * Загрузить минусовку (.mp3/.wav/.kar).
      */
     public function uploadMinus(Request $request, int $id): void
     {
-        $this->uploadMedia($request, $id, 'minus_path', 'music', ['mp3', 'wav']);
+        $this->uploadMedia($request, $id, 'minus_path', 'music', ['mp3', 'wav', 'kar'], ['has_voice_show' => 1]);
     }
 
     /**
      * POST /api/v1/music-tracks/{id}/upload/subtitles
-     * Загрузить субтитры (.lrc/.srt).
+     * Загрузить субтитры (.lrc/.srt/.kar/.txt) или сохранить текст из визуального редактора.
      */
     public function uploadSubtitles(Request $request, int $id): void
     {
-        $this->uploadMedia($request, $id, 'subtitle_path', 'subtitles', ['lrc', 'srt']);
+        $db = Database::getInstance();
+        $track = $db->fetch('SELECT * FROM music_tracks WHERE id = :id', [':id' => $id]);
+        if (!$track) {
+            Response::notFound('Music track not found');
+            return;
+        }
+
+        if (!$this->canModifyTrack($this->getAuthContext($request), $track)) {
+            Response::error('Вы можете редактировать только свои личные треки', 403);
+            return;
+        }
+
+        $uploader = new FileUploader();
+
+        // Вариант А: сохранение текста из визуального редактора LRC
+        $rawContent = $request->input('content');
+        if (!$request->hasFile('file') && $rawContent !== null) {
+            if (!empty($track['subtitle_path'])) {
+                $uploader->delete($track['subtitle_path']);
+            }
+            $subDir = $uploader->getUploadPath() . DIRECTORY_SEPARATOR . 'subtitles';
+            if (!is_dir($subDir)) {
+                mkdir($subDir, 0755, true);
+            }
+            $fileName = 'track_' . $id . '_' . time() . '.lrc';
+            $fullPath = $subDir . DIRECTORY_SEPARATOR . $fileName;
+            file_put_contents($fullPath, (string) $rawContent);
+            $url = '/uploads/subtitles/' . $fileName;
+
+            $db->execute(
+                'UPDATE music_tracks SET subtitle_path = :path, has_voice_show = 1 WHERE id = :id',
+                [':path' => $url, ':id' => $id]
+            );
+
+            Response::success([
+                'path'             => $url,
+                'subtitle_content' => (string) $rawContent,
+            ]);
+            return;
+        }
+
+        // Вариант Б: загрузка файла .lrc / .srt / .kar / .txt
+        if (!$request->hasFile('file')) {
+            Response::error('Файл или текст субтитров не передан', 400);
+            return;
+        }
+
+        $file = $request->file('file');
+        if (!empty($track['subtitle_path'])) {
+            $uploader->delete($track['subtitle_path']);
+        }
+
+        $result = $uploader->upload($file, 'subtitles', ['lrc', 'srt', 'kar', 'txt']);
+        $parsedText = $this->extractSubtitleText($result['path']);
+
+        $db->execute(
+            'UPDATE music_tracks SET subtitle_path = :path, has_voice_show = 1 WHERE id = :id',
+            [':path' => $result['url'], ':id' => $id]
+        );
+
+        Response::success([
+            'path'             => $result['url'],
+            'filename'         => $result['filename'],
+            'subtitle_content' => $parsedText,
+        ]);
     }
+
 
     /**
      * POST /api/v1/music-tracks/{id}/midi/recut
@@ -588,8 +627,21 @@ class MusicTracksController
     /**
      * Универсальный метод загрузки медиафайла.
      */
-    private function uploadMedia(Request $request, int $id, string $dbField, string $subfolder, array $extensions): void
-    {
+    private function uploadMedia(
+        Request $request,
+        int $id,
+        string $dbField,
+        string $subfolder,
+        array $extensions,
+        array $extraColumns = []
+    ): void {
+        $db = Database::getInstance();
+        $track = $db->fetch('SELECT * FROM music_tracks WHERE id = :id', [':id' => $id]);
+        if (!$track) {
+            Response::notFound('Music track not found');
+            return;
+        }
+
         $auth = $this->getAuthContext($request);
         if (!$this->canModifyTrack($auth, $track)) {
             Response::error('Вы можете загружать файлы только в свои личные треки', 403);
@@ -603,41 +655,30 @@ class MusicTracksController
 
         $file = $request->file('file');
         if ($auth['role'] === 'host' && in_array($dbField, ['full_track_path', 'minus_path'], true)) {
-            $maxHostAudio = 2 * 1024 * 1024; // 2 МБ
+            $maxHostAudio = 2 * 1024 * 1024;
             if ((int) ($file['size'] ?? 0) > $maxHostAudio) {
                 Response::error('Размер аудиофайла для ведущего не должен превышать 2 МБ', 422);
                 return;
             }
         }
-		
-		$db = Database::getInstance();
-
-        $track = $db->fetch('SELECT * FROM music_tracks WHERE id = :id', [':id' => $id]);
-        if (!$track) {
-            Response::notFound('Music track not found');
-            return;
-        }
-
-        if (!$request->hasFile('file')) {
-            Response::error('No file uploaded', 400);
-            return;
-        }
 
         $uploader = new FileUploader();
-        $file = $request->file('file');
-
-        // Удаляем старый файл (если есть)
         if (!empty($track[$dbField])) {
             $uploader->delete($track[$dbField]);
         }
 
-        // Загружаем новый
         $result = $uploader->upload($file, $subfolder, $extensions);
 
-        // Обновляем БД
+        $setParts = ["{$dbField} = :path"];
+        $params = [':path' => $result['url'], ':id' => $id];
+        foreach ($extraColumns as $col => $val) {
+            $setParts[] = "{$col} = :extra_{$col}";
+            $params[":extra_{$col}"] = $val;
+        }
+
         $db->execute(
-            "UPDATE music_tracks SET {$dbField} = :path WHERE id = :id",
-            [':path' => $result['url'], ':id' => $id]
+            'UPDATE music_tracks SET ' . implode(', ', $setParts) . ' WHERE id = :id',
+            $params
         );
 
         Response::success([
@@ -646,6 +687,47 @@ class MusicTracksController
             'size'     => $result['size'],
             'mime'     => $result['mime'],
         ]);
+    }
+
+    /**
+     * Извлечь читаемый текст / LRC из файлов .lrc, .srt, .txt или бинарного .kar (MIDI Karaoke).
+     */
+    private function extractSubtitleText(string $filePath): string
+    {
+        $ext = strtolower(pathinfo($filePath, PATHINFO_EXTENSION));
+        $raw = @file_get_contents($filePath);
+        if ($raw === false || $raw === '') {
+            return '';
+        }
+
+        // Если это .kar (MIDI Karaoke) — извлекаем текстовые/лирические мета-события
+        if ($ext === 'kar' || str_starts_with($raw, 'MThd')) {
+            preg_match_all('/\xFF[\x01\x05]([\x01-\x7F])([^\x00-\x1F\xFF]{1,120})/', $raw, $matches);
+            if (!empty($matches[2])) {
+                $chunks = [];
+                foreach ($matches[2] as $piece) {
+                    $clean = str_replace(['/', '\\'], "\n", $piece);
+                    if (!str_starts_with($clean, '@')) {
+                        $chunks[] = $clean;
+                    }
+                }
+                $joined = implode('', $chunks);
+                if (!mb_check_encoding($joined, 'UTF-8')) {
+                    $joined = @iconv('Windows-1251', 'UTF-8//IGNORE', $joined) ?: $joined;
+                }
+                return trim($joined);
+            }
+        }
+
+        // Определяем кодировку (поддержка Windows-1251 для старых русских .srt/.lrc)
+        if (!mb_check_encoding($raw, 'UTF-8')) {
+            $converted = @iconv('Windows-1251', 'UTF-8//IGNORE', $raw);
+            if ($converted !== false) {
+                $raw = $converted;
+            }
+        }
+
+        return trim($raw);
     }
 
     /**
