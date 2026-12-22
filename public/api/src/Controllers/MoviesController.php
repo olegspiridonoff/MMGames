@@ -133,6 +133,10 @@ class MoviesController
      * GET /api/v1/movies/{id}
      * Детали фильма с вопросами и тематиками.
      */
+    /**
+     * GET /api/v1/movies/{id}
+     * Детали фильма с вопросами и тематиками.
+     */
     public function show(Request $request, int $id): void
     {
         $db = Database::getInstance();
@@ -143,14 +147,14 @@ class MoviesController
             Response::notFound('Movie not found');
             return;
         }
-		//проверка роли пользователя
+
+        // Проверка роли пользователя
         $auth = $this->getAuthContext($request);
         if ($auth['role'] === 'host' && (int) $movie['is_public'] !== 1 && (int) $movie['created_by_user_id'] !== $auth['user_id']) {
             Response::error('Нет доступа к приватному фильму другого ведущего', 403);
             return;
         }
         $movie['can_edit'] = $this->canModifyMovie($auth, $movie);
-
 
         // Тематики
         $movie['themes'] = $db->fetchAll(
@@ -162,13 +166,21 @@ class MoviesController
         );
 
         // Вопросы квиза
-        $movie['questions'] = $db->fetchAll(
+        $movieQuestions = $db->fetchAll(
             'SELECT * FROM movie_questions WHERE movie_id = :id ORDER BY sort_order',
             [':id' => $id]
         );
+        foreach ($movieQuestions as &$mq) {
+            $mq['answer_options'] = !empty($mq['answer_options'])
+                ? json_decode((string) $mq['answer_options'], true)
+                : null;
+        }
+        unset($mq);
+        $movie['questions'] = $movieQuestions;
 
         Response::success($movie);
     }
+
 
     /**
      * POST /api/v1/movies

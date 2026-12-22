@@ -134,7 +134,15 @@ export default function VoiceShowGameScreen() {
         const perfs = payload.voice_session.performances || [];
         setPhase(st.phase || 'lobby');
         setCurrentPerfId(st.current_performance_id || (perfs[0]?.id ?? null));
-        setBackingMode(st.backing_mode || payload.voice_session.config?.backing_mode || 'minus');
+
+        const initialPerf = perfs.find((p) => p.id === st.current_performance_id) || perfs[0];
+        const defaultMode =
+          st.backing_mode ||
+          (initialPerf?.track?.video_clip_path
+            ? 'video'
+            : payload.voice_session.config?.backing_mode || 'minus');
+        setBackingMode(defaultMode);
+
 
         // Подгружаем PIN-код для отображения ведущему на экране
         api
@@ -519,10 +527,19 @@ export default function VoiceShowGameScreen() {
 
   const handleSelectParticipant = async (perf: VoicePerformance) => {
     stopPlayback();
+    const nextMode: 'minus' | 'full' | 'video' = perf.track?.video_clip_path
+      ? 'video'
+      : perf.track?.minus_path
+        ? 'minus'
+        : perf.track?.full_track_path
+          ? 'full'
+          : backingMode;
+
     setCurrentPerfId(perf.id);
+    setBackingMode(nextMode);
     setCurrentSec(0);
     setPhase('ready_to_sing');
-    await syncStateToServer('ready_to_sing', perf.id, false, 0, backingMode);
+    await syncStateToServer('ready_to_sing', perf.id, false, 0, nextMode);
   };
 
   const changePhase = async (nextPhase: VoiceGamePhase) => {
@@ -538,6 +555,39 @@ export default function VoiceShowGameScreen() {
     () => performances.find((p) => p.id === currentPerfId) || performances[0] || null,
     [performances, currentPerfId]
   );
+  useEffect(() => {
+    if (!currentPerf?.track || isPlaying) return;
+    if (currentPerf.track.video_clip_path) {
+      setBackingMode('video');
+    } else if (currentPerf.track.minus_path) {
+      setBackingMode('minus');
+    } else if (currentPerf.track.full_track_path) {
+      setBackingMode('full');
+    }
+  }, [currentPerf?.id, currentPerf?.track?.video_clip_path, isPlaying]);
+  useEffect(() => {
+    if (!isPlaying) return;
+
+    if (backingMode === 'video' && currentPerf?.track?.video_clip_path) {
+      if (backingAudioRef.current) {
+        backingAudioRef.current.pause();
+      }
+      const vid = backingVideoRef.current;
+      if (vid) {
+        vid.currentTime = currentSec;
+        vid.play().catch(() => {});
+      }
+    } else {
+      if (backingVideoRef.current) {
+        backingVideoRef.current.pause();
+      }
+      const aud = backingAudioRef.current;
+      if (aud) {
+        aud.currentTime = currentSec;
+        aud.play().catch(() => {});
+      }
+    }
+  }, [isPlaying, backingMode, currentPerf?.id]);
 
   const backingSrc = useMemo(() => {
     const t = currentPerf?.track;
@@ -749,55 +799,62 @@ export default function VoiceShowGameScreen() {
               </span>
             </div>
 
-            {backingSrc && backingMode === 'video' && (
-              <video
-                ref={backingVideoRef}
-                src={backingSrc}
-                className="max-h-64 rounded-2xl shadow-2xl border border-white/15"
-                onTimeUpdate={(e) => setCurrentSec(e.currentTarget.currentTime)}
-                onEnded={handleFinishPerformance}
-              />
+            {backingSrc && backingMode === 'video' && currentPerf.track?.video_clip_path ? (
+              <div className="flex-1 w-full flex items-center justify-center min-h-0">
+                <video
+                  ref={backingVideoRef}
+                  src={backingSrc}
+                  autoPlay
+                  playsInline
+                  controls
+                  className="w-full h-full max-h-[68vh] object-contain rounded-3xl shadow-2xl border border-white/15 bg-black"
+                  onTimeUpdate={(e) => setCurrentSec(e.currentTarget.currentTime)}
+                  onEnded={handleFinishPerformance}
+                />
+              </div>
+            ) : (
+              <div
+                ref={teleprompterRef}
+                className="relative flex-1 w-full bg-black/40 border border-white/10 rounded-3xl px-6 py-8 overflow-y-auto scroll-smooth text-center"
+              >
+                {lyricsLines.length === 0 ? (
+                  <div className="h-full flex items-center justify-center text-2xl font-bold text-purple-200">
+                    🎶 {currentPerf.track?.artist} — {currentPerf.track?.title}
+                  </div>
+                ) : (
+                  <div className="space-y-5 max-w-3xl mx-auto pt-6 pb-36">
+                    {lyricsLines.map((line, idx) => {
+                      const isCur = idx === activeLineIndex;
+                      const isNext = idx === activeLineIndex + 1;
+                      const isPast = activeLineIndex >= 0 && idx < activeLineIndex;
+                      return (
+                        <p
+                          key={idx}
+                          ref={(el) => {
+                            lineRefs.current[idx] = el;
+                          }}
+                          className={`transition-all duration-300 ease-out transform ${
+                            isCur
+                              ? 'text-4xl md:text-5xl font-black text-amber-300 scale-105 translate-y-0 drop-shadow-[0_0_20px_rgba(251,191,36,0.45)]'
+                              : isNext
+                                ? 'text-2xl md:text-3xl text-white font-bold translate-y-0 opacity-95'
+                                : isPast
+                                  ? 'text-xl text-white/30 -translate-y-0.5'
+                                  : 'text-2xl text-white/60 font-medium translate-y-1'
+                          }`}
+                        >
+                          {line.text}
+                        </p>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             )}
-
-            <div
-              ref={teleprompterRef}
-              className="relative flex-1 w-full bg-black/40 border border-white/10 rounded-3xl px-6 py-8 overflow-y-auto scroll-smooth text-center"
-            >
-              {lyricsLines.length === 0 ? (
-                <div className="h-full flex items-center justify-center text-2xl font-bold text-purple-200">
-                  🎶 {currentPerf.track?.artist} — {currentPerf.track?.title}
-                </div>
-              ) : (
-                <div className="space-y-5 max-w-3xl mx-auto pt-6 pb-36">
-                  {lyricsLines.map((line, idx) => {
-                    const isCur = idx === activeLineIndex;
-                    const isNext = idx === activeLineIndex + 1;
-                    const isPast = activeLineIndex >= 0 && idx < activeLineIndex;
-                    return (
-                      <p
-                        key={idx}
-                        ref={(el) => {
-                          lineRefs.current[idx] = el;
-                        }}
-                        className={`transition-all duration-300 ease-out transform ${
-                          isCur
-                            ? 'text-4xl md:text-5xl font-black text-amber-300 scale-105 translate-y-0 drop-shadow-[0_0_20px_rgba(251,191,36,0.45)]'
-                            : isNext
-                              ? 'text-2xl md:text-3xl text-white font-bold translate-y-0 opacity-95'
-                              : isPast
-                                ? 'text-xl text-white/30 -translate-y-0.5'
-                                : 'text-2xl text-white/60 font-medium translate-y-1'
-                        }`}
-                      >
-                        {line.text}
-                      </p>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
           </div>
         )}
+
+
 
         {(phase === 'scoring' || phase === 'performance_result') && currentPerf && (
           <div className="max-w-4xl w-full space-y-6 text-center">

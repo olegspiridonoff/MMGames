@@ -4,7 +4,6 @@ import { api } from '../../shared/utils/api';
 import { useAuth } from '../hooks/useAuth';
 import VoiceKaraokeEditor from '../components/Music/VoiceKaraokeEditor';
 
-
 interface Theme {
   id: number;
   name: string;
@@ -29,6 +28,7 @@ interface QuizQuestion {
   media_path?: string | null;
   auto_play_track?: number | boolean;
 }
+
 export default function MusicTrackEditPage() {
   const { id } = useParams<{ id: string }>();
   const { isHost } = useAuth();
@@ -42,10 +42,10 @@ export default function MusicTrackEditPage() {
   const [releaseYear, setReleaseYear] = useState('');
   const [fullTrackPath, setFullTrackPath] = useState<string | null>(null);
   const [minusPath, setMinusPath] = useState<string | null>(null);
+  const [videoClipPath, setVideoClipPath] = useState<string | null>(null);
   const [midiFullPath, setMidiFullPath] = useState<string | null>(null);
   const [subtitlePath, setSubtitlePath] = useState<string | null>(null);
   const [subtitleContent, setSubtitleContent] = useState<string | null>(null);
-
 
   const [allThemes, setAllThemes] = useState<Theme[]>([]);
   const [selectedThemeIds, setSelectedThemeIds] = useState<number[]>([]);
@@ -59,7 +59,7 @@ export default function MusicTrackEditPage() {
   const [qComment, setQComment] = useState('');
   const [qAutoPlay, setQAutoPlay] = useState(true);
   const [qMediaFile, setQMediaFile] = useState<File | null>(null);
-    const [qType, setQType] = useState<'text' | 'single_choice' | 'multiple_choice'>('text');
+  const [qType, setQType] = useState<'text' | 'single_choice' | 'multiple_choice'>('text');
   const [qOptions, setQOptions] = useState<QuizOption[]>([
     { label: 'A', text: '', is_correct: true },
     { label: 'B', text: '', is_correct: false },
@@ -103,6 +103,7 @@ export default function MusicTrackEditPage() {
       setReleaseYear(t.release_year ? String(t.release_year) : '');
       setFullTrackPath(t.full_track_path || null);
       setMinusPath(t.minus_path || null);
+      setVideoClipPath(t.video_clip_path || null);
       setMidiFullPath(t.midi_full_path || null);
       setSubtitlePath(t.subtitle_path || null);
       setSubtitleContent(t.subtitle_content || null);
@@ -115,7 +116,6 @@ export default function MusicTrackEditPage() {
       setLoading(false);
     }
   };
-
   useEffect(() => {
     loadTrack();
   }, [id]);
@@ -239,8 +239,6 @@ export default function MusicTrackEditPage() {
       setAddingQ(false);
     }
   };
-
-
   const handleUploadExistingQMedia = async (questionId: number, file: File) => {
     setUploadingQMediaId(questionId);
     try {
@@ -258,11 +256,19 @@ export default function MusicTrackEditPage() {
       setUploadingQMediaId(null);
     }
   };
+
   // Редактирование существующего вопроса
   const [editingQId, setEditingQId] = useState<number | null>(null);
   const [editQData, setEditQData] = useState({
     question_text: '',
     answer_text: '',
+    answer_type: 'text' as 'text' | 'single_choice' | 'multiple_choice',
+    answer_options: [
+      { label: 'A', text: '', is_correct: true },
+      { label: 'B', text: '', is_correct: false },
+      { label: 'C', text: '', is_correct: false },
+      { label: 'D', text: '', is_correct: false },
+    ] as QuizOption[],
     timecode_start: '',
     timecode_end: '',
     host_comment: '',
@@ -270,11 +276,34 @@ export default function MusicTrackEditPage() {
   });
   const [savingEditQ, setSavingEditQ] = useState(false);
 
+  const normalizeOptionsForEdit = (raw: unknown): QuizOption[] => {
+    let parsed: unknown = raw;
+    if (typeof raw === 'string' && raw.trim() !== '') {
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        parsed = null;
+      }
+    }
+    const existing = Array.isArray(parsed) ? parsed : [];
+    return [0, 1, 2, 3].map((idx) => {
+      const item = existing[idx] as Partial<QuizOption> | undefined;
+      return {
+        label: letters[idx],
+        text: item?.text ? String(item.text) : '',
+        is_correct: Boolean(item?.is_correct),
+      };
+    });
+  };
+
   const startEditQuestion = (q: QuizQuestion) => {
+    const qAnswerType = (q.answer_type || 'text') as 'text' | 'single_choice' | 'multiple_choice';
     setEditingQId(q.id);
     setEditQData({
       question_text: q.question_text || '',
       answer_text: q.answer_text || '',
+      answer_type: qAnswerType,
+      answer_options: normalizeOptionsForEdit(q.answer_options),
       timecode_start: q.timecode_start !== null && q.timecode_start !== undefined ? String(q.timecode_start) : '',
       timecode_end: q.timecode_end !== null && q.timecode_end !== undefined ? String(q.timecode_end) : '',
       host_comment: q.host_comment || '',
@@ -282,19 +311,64 @@ export default function MusicTrackEditPage() {
     });
   };
 
+  const handleEditOptionTextChange = (idx: number, text: string) => {
+    setEditQData((prev) => ({
+      ...prev,
+      answer_options: prev.answer_options.map((opt, i) => (i === idx ? { ...opt, text } : opt)),
+    }));
+  };
+
+  const handleEditOptionCorrectToggle = (idx: number) => {
+    setEditQData((prev) => ({
+      ...prev,
+      answer_options: prev.answer_options.map((opt, i) => {
+        if (prev.answer_type === 'single_choice') {
+          return { ...opt, is_correct: i === idx };
+        }
+        return i === idx ? { ...opt, is_correct: !opt.is_correct } : opt;
+      }),
+    }));
+  };
+
   const handleSaveEditQuestion = async (qId: number) => {
-    if (!editQData.question_text.trim() || !editQData.answer_text.trim()) return;
+    if (!editQData.question_text.trim()) return;
+
+    let finalAnswerText = editQData.answer_text.trim();
+    let validOptions: QuizOption[] | null = null;
+
+    if (editQData.answer_type !== 'text') {
+      validOptions = editQData.answer_options
+        .filter((o) => o.text.trim() !== '')
+        .map((o, idx) => ({ ...o, label: letters[idx] || String(idx + 1), text: o.text.trim() }));
+
+      if (validOptions.length < 2) {
+        alert('Добавьте минимум 2 заполненных варианта ответа');
+        return;
+      }
+      const correctOpts = validOptions.filter((o) => o.is_correct);
+      if (correctOpts.length === 0) {
+        alert('Отметьте хотя бы один правильный вариант ответа');
+        return;
+      }
+      finalAnswerText = correctOpts.map((o) => `${o.label}) ${o.text}`).join(', ');
+    } else if (!finalAnswerText) {
+      alert('Укажите правильный ответ');
+      return;
+    }
     setSavingEditQ(true);
     try {
       const payload = {
+        question_type: 'music',
         question_text: editQData.question_text.trim(),
-        answer_text: editQData.answer_text.trim(),
+        answer_text: finalAnswerText,
+        answer_type: editQData.answer_type,
+        answer_options: validOptions,
         timecode_start: editQData.timecode_start !== '' ? Number(editQData.timecode_start) : '',
         timecode_end: editQData.timecode_end !== '' ? Number(editQData.timecode_end) : '',
         host_comment: editQData.host_comment.trim() || '',
         auto_play_track: editQData.auto_play_track ? 1 : 0,
       };
-      const res = await api.put<any>(`/quiz-questions/${qId}`, payload);
+      const res = await api.put<any>(`/quiz-questions/${qId}?type=music`, payload);
       setQuestions((prev) =>
         prev.map((q) => (q.id === qId ? { ...q, ...res.data } : q))
       );
@@ -317,6 +391,7 @@ export default function MusicTrackEditPage() {
   };
 
   if (loading) return <div className="p-8 text-gray-500">Загрузка...</div>;
+
   return (
     <div className="space-y-6 max-w-4xl">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -339,6 +414,7 @@ export default function MusicTrackEditPage() {
           </a>
         )}
       </div>
+
       {!canEdit && (
         <div className="p-3 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 text-sm">
           🔒 Этот трек находится в общем пуле и открыт в режиме только для просмотра. Вы можете использовать его при сборке своих квизов.
@@ -420,7 +496,6 @@ export default function MusicTrackEditPage() {
           </div>
         )}
       </form>
-
       {/* 2. Аудиофайл */}
       <div className="card p-6 space-y-4">
         <h2 className="text-lg font-semibold">
@@ -449,12 +524,14 @@ export default function MusicTrackEditPage() {
           </div>
         )}
       </div>
+
       <VoiceKaraokeEditor
         trackId={Number(id)}
         canEdit={canEdit}
         isHost={isHost}
         fullTrackPath={fullTrackPath}
         minusPath={minusPath}
+        videoClipPath={videoClipPath}
         midiFullPath={midiFullPath}
         subtitlePath={subtitlePath}
         initialSubtitleContent={subtitleContent}
@@ -481,6 +558,54 @@ export default function MusicTrackEditPage() {
                         onChange={(e) => setEditQData({ ...editQData, question_text: e.target.value })}
                       />
                     </div>
+                    <div>
+                      <label className="label">Тип вопроса</label>
+                      <select
+                        className="select"
+                        value={editQData.answer_type}
+                        onChange={(e) => {
+                          const nextType = e.target.value as 'text' | 'single_choice' | 'multiple_choice';
+                          setEditQData((prev) => ({
+                            ...prev,
+                            answer_type: nextType,
+                            answer_options:
+                              nextType === 'single_choice' && !prev.answer_options.some((o) => o.is_correct)
+                                ? prev.answer_options.map((o, i) => ({ ...o, is_correct: i === 0 }))
+                                : prev.answer_options,
+                          }));
+                        }}
+                      >
+                        <option value="text">Текстовый ответ (пишут на бланке)</option>
+                        <option value="single_choice">Тест: выбор ОДНОГО варианта (A, B, C, D)</option>
+                        <option value="multiple_choice">Тест: выбор НЕСКОЛЬКИХ вариантов</option>
+                      </select>
+                    </div>
+                    {editQData.answer_type !== 'text' && (
+                      <div className="p-3 bg-blue-50/60 border border-blue-200 rounded-lg space-y-2">
+                        <div className="text-xs font-semibold text-blue-800">
+                          Варианты ответа (отметьте правильный{editQData.answer_type === 'multiple_choice' ? 'е' : ''}):
+                        </div>
+                        {editQData.answer_options.map((opt, oIdx) => (
+                          <div key={oIdx} className="flex items-center gap-2">
+                            <input
+                              type={editQData.answer_type === 'single_choice' ? 'radio' : 'checkbox'}
+                              name={`edit_correct_option_${q.id}`}
+                              checked={opt.is_correct}
+                              onChange={() => handleEditOptionCorrectToggle(oIdx)}
+                              className="w-4 h-4 text-green-600 cursor-pointer"
+                            />
+                            <span className="font-bold text-sm w-5">{letters[oIdx]})</span>
+                            <input
+                              type="text"
+                              className="input py-1.5 text-sm bg-white"
+                              placeholder={`Вариант ${letters[oIdx]}`}
+                              value={opt.text}
+                              onChange={(e) => handleEditOptionTextChange(oIdx, e.target.value)}
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    )}
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                       <div>
                         <label className="label">Правильный ответ *</label>
@@ -617,7 +742,6 @@ export default function MusicTrackEditPage() {
             ))}
           </div>
         )}
-
         {canEdit && (
           <form onSubmit={handleAddQuestion} className="border-t pt-4 space-y-3">
             <h3 className="font-medium text-gray-800">Добавить вопрос к этому треку</h3>
@@ -687,7 +811,7 @@ export default function MusicTrackEditPage() {
                   placeholder="Кино — Группа крови"
                   value={qAnswer}
                   onChange={(e) => setQAnswer(e.target.value)}
-                  required
+                  required={qType === 'text'}
                 />
               </div>
               <div>

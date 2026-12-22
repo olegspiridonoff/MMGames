@@ -16,11 +16,13 @@ interface VoiceKaraokeEditorProps {
   isHost: boolean;
   fullTrackPath: string | null;
   minusPath: string | null;
+  videoClipPath: string | null;
   midiFullPath: string | null;
   subtitlePath: string | null;
   initialSubtitleContent: string | null;
   onUpdated: () => void;
 }
+
 
 function formatLrcTag(sec: number): string {
   const safe = Math.max(0, sec);
@@ -83,6 +85,7 @@ export default function VoiceKaraokeEditor({
   minusPath,
   midiFullPath,
   subtitlePath,
+  videoClipPath,
   initialSubtitleContent,
   onUpdated,
 }: VoiceKaraokeEditorProps) {
@@ -90,6 +93,78 @@ export default function VoiceKaraokeEditor({
   const [uploadingMidi, setUploadingMidi] = useState(false);
   const [uploadingSub, setUploadingSub] = useState(false);
   const [savingLrc, setSavingLrc] = useState(false);
+  const [uploadingVideo, setUploadingVideo] = useState(false);
+  
+  const handleUploadVideo = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadingVideo(true);
+    try {
+      await api.upload(`/music-tracks/${trackId}/upload/video`, file);
+      onUpdated();
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : 'Ошибка загрузки караоке-видео');
+    } finally {
+      setUploadingVideo(false);
+    }
+  };
+  const [separating, setSeparating] = useState(false);
+  const [extractedVocalsUrl, setExtractedVocalsUrl] = useState<string | null>(null);
+
+  const handleAutoSeparate = async () => {
+    if (!fullTrackPath) return;
+    if (
+      !confirm(
+        'Разделить загруженный MP3 на минусовку и а-капеллу и сгенерировать MIDI-эталон? Это займёт около 20–40 секунд.'
+      )
+    ) {
+      return;
+    }
+
+    setSeparating(true);
+    try {
+      const startRes = await api.post<{ job_id: string }>(`/music-tracks/${trackId}/separate-vocal`, {});
+      const jobId = startRes.data?.job_id;
+      if (!jobId) throw new Error('Сервер не вернул ID задачи');
+
+      await new Promise<void>((resolve, reject) => {
+        const timer = window.setInterval(async () => {
+          try {
+            const stRes = await api.get<{
+              status: 'processing' | 'done' | 'error';
+              vocals_url?: string;
+              note_count?: number;
+              error?: string;
+            }>(`/music-tracks/${trackId}/separate-status`, { job_id: jobId });
+
+            const st = stRes.data?.status;
+            if (st === 'done') {
+              window.clearInterval(timer);
+              if (stRes.data?.vocals_url) {
+                setExtractedVocalsUrl(stRes.data.vocals_url);
+              }
+              resolve();
+            } else if (st === 'error') {
+              window.clearInterval(timer);
+              reject(new Error(stRes.data?.error || 'Ошибка разделения трека'));
+            }
+          } catch (err) {
+            window.clearInterval(timer);
+            reject(err);
+          }
+        }, 2500);
+      });
+
+      onUpdated();
+      alert('Готово! Минусовка (если отсутствовала), а-капелла и MIDI-эталон успешно созданы.');
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : 'Ошибка автоматического разделения трека');
+    } finally {
+      setSeparating(false);
+    }
+  };
+
 
   // Состояние визуального редактора строк
   const [rawTextMode, setRawTextMode] = useState(false);
@@ -229,13 +304,45 @@ export default function VoiceKaraokeEditor({
         <h2 className="text-lg font-semibold">
           2.2. Минусовка, MIDI-эталон и караоке-суфлёр («Шоу Голос»)
         </h2>
+	{!isHost && canEdit && fullTrackPath && (
+        <div className="p-4 rounded-xl bg-purple-50 border border-purple-200 flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <div className="font-semibold text-sm text-purple-950">
+              🪄 ИИ-разделение MP3 на минусовку, а-капеллу и MIDI-эталон
+            </div>
+            <div className="text-xs text-purple-700">
+              {minusPath
+                ? 'Минусовка уже загружена (будет сохранена), ИИ извлечёт а-капеллу и создаст MIDI-эталон'
+                : 'ИИ создаст минусовку, сохранит а-капеллу и сгенерирует MIDI-эталон из вокала'}
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={separating}
+            onClick={handleAutoSeparate}
+            className="btn-primary btn-sm shrink-0"
+          >
+            {separating ? '⏳ Разделение (20–40 сек)...' : '🪄 Извлечь минус и MIDI из MP3'}
+          </button>
+        </div>
+      )}
+
+      {extractedVocalsUrl && (
+        <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 space-y-1.5">
+          <div className="text-xs font-semibold text-emerald-900">
+            🎙 Извлечённая а-капелла сохранена: {extractedVocalsUrl}
+          </div>
+          <audio controls src={extractedVocalsUrl} className="w-full h-8" />
+        </div>
+      )}
+
         <p className="text-xs text-gray-500 mt-0.5">
           Загрузите минусовку и расставьте таймкоды появления строк песни под музыку
         </p>
       </div>
 
-      {/* Блок загрузки файлов: Минусовка и MIDI */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      {/* Блок загрузки файлов: Минусовка, Караоке-видео и MIDI */}
+      <div className={`grid grid-cols-1 ${!isHost ? 'md:grid-cols-3' : 'md:grid-cols-2'} gap-4`}>
         <div className="p-4 rounded-lg border bg-gray-50 space-y-2">
           <div className="font-medium text-sm text-gray-800">
             🎶 Минусовка (.mp3, .wav, .kar){isHost ? ' — до 2 МБ' : ''}
@@ -262,6 +369,36 @@ export default function VoiceKaraokeEditor({
           )}
         </div>
 
+        {!isHost && (
+          <div className="p-4 rounded-lg border bg-gray-50 space-y-2">
+            <div className="font-medium text-sm text-gray-800">
+              🎬 Караоке-видеоклип (.mp4, .webm)
+            </div>
+            {videoClipPath ? (
+              <div className="space-y-2">
+                <div className="text-xs text-green-700 truncate">✅ Загружен: {videoClipPath}</div>
+                <video src={videoClipPath} controls className="w-full max-h-28 rounded bg-black" />
+              </div>
+            ) : (
+              <div className="text-xs text-gray-400">
+                Готовое караоке-видео со встроенными словами (заменяет .lrc)
+              </div>
+            )}
+            {canEdit && (
+              <label className="btn-secondary btn-sm cursor-pointer inline-block">
+                {uploadingVideo ? 'Загрузка...' : videoClipPath ? 'Заменить видео' : '+ Загрузить видео'}
+                <input
+                  type="file"
+                  accept=".mp4,.webm,video/mp4,video/webm"
+                  className="hidden"
+                  disabled={uploadingVideo}
+                  onChange={handleUploadVideo}
+                />
+              </label>
+            )}
+          </div>
+        )}
+
         <div className="p-4 rounded-lg border bg-gray-50 space-y-2">
           <div className="font-medium text-sm text-gray-800">
             🎹 MIDI-эталон для оценки вокала ИИ (.mid, .midi, .kar)
@@ -287,6 +424,7 @@ export default function VoiceKaraokeEditor({
           )}
         </div>
       </div>
+
       {/* Визуальный редактор субтитров */}
       <div className="border-t pt-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">

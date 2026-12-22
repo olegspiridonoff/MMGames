@@ -160,10 +160,17 @@ class MusicTracksController
         );
 
         // Вопросы квиза
-        $track['questions'] = $db->fetchAll(
+        $trackQuestions = $db->fetchAll(
             'SELECT * FROM music_track_questions WHERE music_track_id = :id ORDER BY sort_order',
             [':id' => $id]
         );
+        foreach ($trackQuestions as &$tq) {
+            $tq['answer_options'] = !empty($tq['answer_options'])
+                ? json_decode((string) $tq['answer_options'], true)
+                : null;
+        }
+        unset($tq);
+        $track['questions'] = $trackQuestions;
 
         // MIDI-нарезки
         $track['midi_cuts'] = $db->fetchAll(
@@ -186,10 +193,25 @@ class MusicTracksController
         $title = trim((string) $request->input('title', ''));
         $artist = trim((string) $request->input('artist', ''));
 
-        if (empty($title) || empty($artist)) {
+        if ($title === '' || $artist === '') {
             Response::error('Title and artist are required', 422);
             return;
         }
+
+        $albumRaw = $request->input('album');
+        $album = ($albumRaw !== null && trim((string) $albumRaw) !== '') ? trim((string) $albumRaw) : null;
+
+        $releaseYearRaw = $request->input('release_year');
+        $releaseYear = ($releaseYearRaw !== null && $releaseYearRaw !== '') ? (int) $releaseYearRaw : null;
+
+        $genreRaw = $request->input('genre');
+        $genre = ($genreRaw !== null && trim((string) $genreRaw) !== '') ? trim((string) $genreRaw) : null;
+
+        $durationRaw = $request->input('duration_seconds');
+        $duration = ($durationRaw !== null && $durationRaw !== '') ? (int) $durationRaw : null;
+
+        $notesRaw = $request->input('notes');
+        $notes = ($notesRaw !== null && trim((string) $notesRaw) !== '') ? trim((string) $notesRaw) : null;
 
         $auth = $this->getAuthContext($request);
         $createdBy = $auth['role'] === 'host' ? $auth['user_id'] : null;
@@ -204,13 +226,12 @@ class MusicTracksController
                 ':title'        => $title,
                 ':artist'       => $artist,
                 ':album'        => $album,
-                ':release_year' => $releaseYear !== null ? (int) $releaseYear : null,
+                ':release_year' => $releaseYear,
                 ':genre'        => $genre,
-                ':duration'     => $duration !== null ? (int) $duration : null,
+                ':duration'     => $duration,
                 ':notes'        => $notes,
             ]
         );
-
 
         // Привязка тематик
         $themeIds = $request->input('theme_ids', []);
@@ -236,12 +257,11 @@ class MusicTracksController
             Response::notFound('Music track not found');
             return;
         }
-		
-		if (!$this->canModifyTrack($this->getAuthContext($request), $track)) {
+
+        if (!$this->canModifyTrack($this->getAuthContext($request), $track)) {
             Response::error('Вы можете редактировать только свои личные треки', 403);
             return;
         }
-
 
         $updates = [];
         $params = [':id' => $id];
@@ -252,7 +272,7 @@ class MusicTracksController
             'album'            => 'album',
             'release_year'     => 'release_year',
             'genre'            => 'genre',
-            'duration_seconds' => 'duration',
+            'duration_seconds' => 'duration_seconds',
             'notes'            => 'notes',
         ];
 
@@ -260,7 +280,7 @@ class MusicTracksController
             $value = $request->input($inputKey);
             if ($value !== null) {
                 if (in_array($inputKey, ['release_year', 'duration_seconds'], true)) {
-                    $value = $value !== null && $value !== '' ? (int) $value : null;
+                    $value = $value !== '' ? (int) $value : null;
                 } else {
                     $value = trim((string) $value);
                 }
@@ -284,6 +304,7 @@ class MusicTracksController
 
         Response::success($updated);
     }
+
 
     /**
      * DELETE /api/v1/music-tracks/{id}
@@ -351,8 +372,9 @@ class MusicTracksController
             Response::error('Ведущим запрещена загрузка видеофайлов', 403);
             return;
         }
-        $this->uploadMedia($request, $id, 'video_clip_path', 'video', ['mp4']);
+        $this->uploadMedia($request, $id, 'video_clip_path', 'video', ['mp4', 'webm'], ['has_voice_show' => 1]);
     }
+
 
     /**
      * POST /api/v1/music-tracks/{id}/upload/midi
@@ -619,6 +641,136 @@ class MusicTracksController
 
         Response::success($cuts);
     }
+
+    /**
+     * POST /api/v1/music-tracks/{id}/separate-vocal
+     * Запустить в фоне разделение MP3 на минусовку и а-капеллу + генерацию MIDI (только admin).
+     */
+    public function separateVocal(Request $request, int $id): void
+    {
+        $auth = $this->getAuthContext($request);
+        if ($auth['role'] !== 'admin') {
+            Response::error('Автоматическое разделение трека доступно только администратору', 403);
+            return;
+        }
+
+        $db = Database::getInstance();
+        $track = $db->fetch('SELECT * FROM music_tracks WHERE id = :id', [':id' => $id]);
+        if (!$track) {
+            Response::notFound('Music track not found');
+            return;
+        }
+        if (empty($track['full_track_path'])) {
+            Response::error('Сначала загрузите основной MP3-файл трека', 422);
+            return;
+        }
+
+        $uploadBase = rtrim((string) getenv('UPLOAD_PATH'), '\\/');
+        $musicDir = $uploadBase . DIRECTORY_SEPARATOR . 'music';
+        if (!is_dir($musicDir)) {
+            mkdir($musicDir, 0755, true);
+        }
+
+        $jobId = $id . '_' . time() . '_' . random_int(100, 999);
+        $jobFile = $musicDir . DIRECTORY_SEPARATOR . 'job_sep_' . $jobId . '.json';
+        file_put_contents($jobFile, json_encode(['status' => 'processing'], JSON_UNESCAPED_UNICODE));
+
+        $phpBin = PHP_BINARY ?: 'php';
+        if (stripos(basename($phpBin), 'php-cgi') !== false) {
+            $cliCandidate = dirname($phpBin) . DIRECTORY_SEPARATOR . 'php.exe';
+            if (file_exists($cliCandidate)) {
+                $phpBin = $cliCandidate;
+            }
+        }
+
+        $workersPath = getenv('WORKERS_PATH') ?: (dirname(__DIR__, 4) . DIRECTORY_SEPARATOR . 'workers');
+        $scriptPath = $workersPath . DIRECTORY_SEPARATOR . 'run_separate.php';
+
+        if (!file_exists($scriptPath)) {
+            Response::error("Скрипт воркера не найден: {$scriptPath}", 500);
+            return;
+        }
+
+        $bootLog = $uploadBase . DIRECTORY_SEPARATOR . 'separate_vocal.log';
+        $psErrLog = $uploadBase . DIRECTORY_SEPARATOR . 'separate_ps_err.log';
+        @file_put_contents(
+            $bootLog,
+            '[' . date('Y-m-d H:i:s') . "] Dispatching separateVocal track={$id}, job={$jobId}, php={$phpBin}" . PHP_EOL,
+            FILE_APPEND
+        );
+
+        if (stripos(PHP_OS_FAMILY, 'Windows') !== false) {
+            try {
+                $psScript = sprintf(
+                    "Start-Process -FilePath '%s' -ArgumentList @('%s','%d','%s') -WorkingDirectory '%s' -WindowStyle Hidden -RedirectStandardOutput '%s' -RedirectStandardError '%s'",
+                    str_replace("'", "''", $phpBin),
+                    str_replace("'", "''", $scriptPath),
+                    $id,
+                    $jobId,
+                    str_replace("'", "''", $workersPath),
+                    str_replace("'", "''", $bootLog),
+                    str_replace("'", "''", $psErrLog)
+                );
+                $encoded = base64_encode(mb_convert_encoding($psScript, 'UTF-16LE', 'UTF-8'));
+
+                $descriptors = [
+                    0 => ['pipe', 'r'],
+                    1 => ['pipe', 'w'],
+                    2 => ['pipe', 'w'],
+                ];
+                $proc = proc_open(
+                    ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $encoded],
+                    $descriptors,
+                    $pipes,
+                    $workersPath
+                );
+                if (!is_resource($proc)) {
+                    throw new \RuntimeException('Не удалось запустить powershell.exe через proc_open');
+                }
+                fclose($pipes[0]);
+                fclose($pipes[1]);
+                fclose($pipes[2]);
+                proc_close($proc);
+            } catch (\Throwable $e) {
+                @unlink($jobFile);
+                Response::error('Ошибка запуска фонового процесса: ' . $e->getMessage(), 500);
+                return;
+            }
+        } else {
+            exec('"' . $phpBin . '" "' . $scriptPath . '" ' . $id . ' ' . $jobId . ' >>"' . $bootLog . '" 2>&1 &');
+        }
+
+        Response::success([
+            'status' => 'processing',
+            'job_id' => $jobId,
+        ]);
+    }
+    
+	
+    /**
+     * GET /api/v1/music-tracks/{id}/separate-status?job_id=...
+     * Проверка статуса фонового разделения трека.
+     */
+    public function separateStatus(Request $request, int $id): void
+    {
+        $jobId = preg_replace('/[^a-zA-Z0-9_]/', '', (string) $request->query('job_id', ''));
+        $uploadBase = rtrim((string) getenv('UPLOAD_PATH'), '\\/');
+        $jobFile = $uploadBase . DIRECTORY_SEPARATOR . 'music' . DIRECTORY_SEPARATOR . 'job_sep_' . $jobId . '.json';
+
+        if ($jobId === '' || !file_exists($jobFile)) {
+            Response::notFound('Задача разделения не найдена');
+            return;
+        }
+
+        $data = json_decode((string) file_get_contents($jobFile), true) ?: ['status' => 'processing'];
+        if (($data['status'] ?? '') !== 'processing') {
+            @unlink($jobFile);
+        }
+
+        Response::success($data);
+    }
+
+
 
     // ============================================================
     // Приватные методы

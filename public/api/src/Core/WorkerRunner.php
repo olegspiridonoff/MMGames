@@ -161,6 +161,38 @@ class WorkerRunner
     }
 
     /**
+     * Запустить separate_and_midi.py — разделение MP3 на минус + а-капеллу и генерация MIDI.
+     */
+    public function separateAndMidi(
+        string $inputMp3Path,
+        string $musicDir,
+        string $midiOutPath,
+        string $prefix
+    ): array {
+        $script = $this->workersPath . DIRECTORY_SEPARATOR . 'separate_and_midi.py';
+        if (!file_exists($script)) {
+            throw new \RuntimeException("Worker script not found: {$script}");
+        }
+
+        $modelDir = $this->workersPath . DIRECTORY_SEPARATOR . 'models_cache';
+        $args = [
+            '--input', $inputMp3Path,
+            '--music-dir', $musicDir,
+            '--midi-path', $midiOutPath,
+            '--prefix', $prefix,
+            '--model-dir', $modelDir,
+        ];
+
+        $result = $this->execute($script, $args);
+        if (!$result['success']) {
+            throw new \RuntimeException('Vocal separation failed: ' . ($result['error'] ?? 'Unknown error'));
+        }
+
+        return $result['data'];
+    }
+
+
+    /**
      * Выполнить Python-скрипт с аргументами.
      * В PHP 8+ на Windows передача массива в proc_open вызывает CreateProcess напрямую,
      * минуя cmd.exe, что решает проблемы с экранированием кириллицы и пробелов.
@@ -182,37 +214,86 @@ class WorkerRunner
             2 => ['pipe', 'w'], // stderr
         ];
 
-        // Окружение: наследуем текущее + добавляем PYTHONIOENCODING для UTF-8 вывода
-        $env = $_ENV + $_SERVER + [
-            'PYTHONIOENCODING' => 'utf-8',
-            'PYTHONUTF8'       => '1',
+        // Формируем плоский массив окружения (только строковые значения для proc_open)
+        $baseEnv = [];
+        foreach (($_ENV + $_SERVER) as $k => $v) {
+            if (is_string($k) && (is_string($v) || is_numeric($v))) {
+                $baseEnv[$k] = (string) $v;
+            }
+        }
+
+        $ffmpegDir = getenv('FFMPEG_PATH') ? dirname((string) getenv('FFMPEG_PATH')) : '';
+        $currentPath = $baseEnv['PATH'] ?? $baseEnv['Path'] ?? (string) (getenv('PATH') ?: '');
+        if ($ffmpegDir !== '' && stripos($currentPath, $ffmpegDir) === false) {
+            $currentPath = $ffmpegDir . PATH_SEPARATOR . $currentPath;
+        }
+		
+
+        $uploadBase = rtrim((string) (getenv('UPLOAD_PATH') ?: sys_get_temp_dir()), '\\/');
+        $pyCacheDir = $uploadBase . DIRECTORY_SEPARATOR . 'py_cache';
+        if (!is_dir($pyCacheDir)) {
+            @mkdir($pyCacheDir, 0775, true);
+        }
+
+        $tmpId = uniqid('py_', true);
+        $stdoutFile = $pyCacheDir . DIRECTORY_SEPARATOR . $tmpId . '.out';
+        $stderrFile = $pyCacheDir . DIRECTORY_SEPARATOR . $tmpId . '.err';
+
+        // Используем файловые дескрипторы вместо pipe, чтобы исключить deadlock
+        // при большом объёме прогресс-логов (tqdm) в stderr на Windows
+        $descriptors = [
+            0 => ['file', 'NUL', 'r'],
+            1 => ['file', $stdoutFile, 'w'],
+            2 => ['file', $stderrFile, 'w'],
         ];
 
-        // Запускаем процесс (массив → прямой CreateProcess на Windows)
+        $baseEnv = [];
+        foreach (($_ENV + $_SERVER) as $k => $v) {
+            if (is_string($k) && (is_string($v) || is_numeric($v))) {
+                $baseEnv[$k] = (string) $v;
+            }
+        }
+
+        $ffmpegDir = getenv('FFMPEG_PATH') ? dirname((string) getenv('FFMPEG_PATH')) : '';
+        $currentPath = $baseEnv['PATH'] ?? $baseEnv['Path'] ?? (string) (getenv('PATH') ?: '');
+        if ($ffmpegDir !== '' && stripos($currentPath, $ffmpegDir) === false) {
+            $currentPath = $ffmpegDir . PATH_SEPARATOR . $currentPath;
+        }
+
+        $env = array_merge($baseEnv, [
+            'PATH'             => $currentPath,
+            'Path'             => $currentPath,
+            'PYTHONIOENCODING' => 'utf-8',
+            'PYTHONUTF8'       => '1',
+            'HOME'             => $pyCacheDir,
+            'USERPROFILE'      => $pyCacheDir,
+            'APPDATA'          => $pyCacheDir,
+            'LOCALAPPDATA'     => $pyCacheDir,
+            'TEMP'             => $pyCacheDir,
+            'TMP'              => $pyCacheDir,
+            'NUMBA_CACHE_DIR'  => $pyCacheDir,
+            'TORCH_HOME'       => $pyCacheDir,
+            'HF_HOME'          => $pyCacheDir,
+        ]);
+
         $process = proc_open($commandArray, $descriptors, $pipes, $this->workersPath, $env);
 
         if (!is_resource($process)) {
+            @unlink($stdoutFile);
+            @unlink($stderrFile);
             throw new \RuntimeException('Failed to start Python process');
         }
 
-        // Закрываем stdin (скрипты не читают ввод)
-        fclose($pipes[0]);
-
-        // Читаем stdout и stderr
-        $stdout = stream_get_contents($pipes[1]);
-        $stderr = stream_get_contents($pipes[2]);
-
-        fclose($pipes[1]);
-        fclose($pipes[2]);
-
-        // Получаем код возврата
         $exitCode = proc_close($process);
 
-        // Парсим JSON из stdout
+        $stdout = file_exists($stdoutFile) ? (string) file_get_contents($stdoutFile) : '';
+        $stderr = file_exists($stderrFile) ? (string) file_get_contents($stderrFile) : '';
+        @unlink($stdoutFile);
+        @unlink($stderrFile);
+
         $output = json_decode($stdout, true);
 
         if (json_last_error() !== JSON_ERROR_NONE) {
-            // Скрипт не вернул JSON — ошибка
             return [
                 'success' => false,
                 'data'    => null,
@@ -221,6 +302,7 @@ class WorkerRunner
         }
 
         return $output;
+
     }
 
     /**

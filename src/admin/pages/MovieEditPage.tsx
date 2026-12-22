@@ -74,7 +74,7 @@ export default function MovieEditPage() {
   const [sourceVideoUrl, setSourceVideoUrl] = useState<string | null>(null);
   const [sourceFileName, setSourceFileName] = useState<string>('');
   const [serverSourcePath, setServerSourcePath] = useState<string>('');
-    const [libCurrentDir, setLibCurrentDir] = useState<string>('');
+  const [libCurrentDir, setLibCurrentDir] = useState<string>('');
   const [libFolders, setLibFolders] = useState<Array<{ name: string; rel_path: string }>>([]);
   const [libFiles, setLibFiles] = useState<Array<{ name: string; full_path: string; ext: string; size_mb: number }>>([]);
   const [libLoading, setLibLoading] = useState<boolean>(false);
@@ -108,7 +108,8 @@ export default function MovieEditPage() {
     parts.pop();
     loadServerLibrary(parts.join('/'));
   };
-    const serverVideoRef = useRef<HTMLVideoElement | null>(null);
+
+  const serverVideoRef = useRef<HTMLVideoElement | null>(null);
   const [serverDuration, setServerDuration] = useState<number>(0);
   const [serverStreamOffset, setServerStreamOffset] = useState<number>(0);
   const [serverCurrentTime, setServerCurrentTime] = useState<number>(0);
@@ -122,10 +123,9 @@ export default function MovieEditPage() {
       const res = await api.get<any>('/movies/library/probe', { path: fullPath });
       setServerDuration(Number(res.data.duration) || 0);
     } catch {
-      // Длительность не определилась, но воспроизведение всё равно доступно
+      // Длительность не определилась
     }
   };
-
   const handleServerSeek = (e: React.ChangeEvent<HTMLInputElement>) => {
     const targetSec = Number(e.target.value);
     setServerStreamOffset(targetSec);
@@ -146,7 +146,6 @@ export default function MovieEditPage() {
     }
     setCutEndStr(secondsToHms(serverCurrentTime));
   };
-
 
   const cutterVideoRef = useRef<HTMLVideoElement | null>(null);
   const [cutStartStr, setCutStartStr] = useState<string>('00:00:00');
@@ -181,12 +180,20 @@ export default function MovieEditPage() {
   const [editQData, setEditQData] = useState({
     question_text: '',
     answer_text: '',
+    answer_type: 'text' as 'text' | 'single_choice' | 'multiple_choice',
+    answer_options: [
+      { label: 'A', text: '', is_correct: true },
+      { label: 'B', text: '', is_correct: false },
+      { label: 'C', text: '', is_correct: false },
+      { label: 'D', text: '', is_correct: false },
+    ] as QuizOption[],
     timecode_start: '',
     timecode_end: '',
     host_comment: '',
     auto_play_clip: true,
   });
   const [savingEditQ, setSavingEditQ] = useState(false);
+
   const loadMovie = async () => {
     setLoading(true);
     try {
@@ -245,7 +252,6 @@ export default function MovieEditPage() {
       setSaving(false);
     }
   };
-
   const handleSelectSourceMovie = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -300,7 +306,6 @@ export default function MovieEditPage() {
         throw new Error('Сервер не вернул идентификатор задачи');
       }
 
-      // Опрашиваем готовность каждые 2 секунды без блокировки IIS
       await new Promise<void>((resolve, reject) => {
         const pollTimer = setInterval(async () => {
           try {
@@ -377,7 +382,6 @@ export default function MovieEditPage() {
       recorder.ondataavailable = (ev) => {
         if (ev.data && ev.data.size > 0) chunks.push(ev.data);
       };
-
       const recordingDone = new Promise<Blob>((resolve) => {
         recorder.onstop = () => {
           resolve(new Blob(chunks, { type: 'video/webm' }));
@@ -452,6 +456,7 @@ export default function MovieEditPage() {
       setUploadingVideo(false);
     }
   };
+
   const handleUploadPoster = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -480,7 +485,6 @@ export default function MovieEditPage() {
       })
     );
   };
-
   const handleAddQuestion = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!qText.trim()) return;
@@ -595,12 +599,34 @@ export default function MovieEditPage() {
       setUploadingQMediaId(null);
     }
   };
+  const normalizeOptionsForEdit = (raw: unknown): QuizOption[] => {
+    let parsed: unknown = raw;
+    if (typeof raw === 'string' && raw.trim() !== '') {
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        parsed = null;
+      }
+    }
+    const existing = Array.isArray(parsed) ? parsed : [];
+    return [0, 1, 2, 3].map((idx) => {
+      const item = existing[idx] as Partial<QuizOption> | undefined;
+      return {
+        label: letters[idx],
+        text: item?.text ? String(item.text) : '',
+        is_correct: Boolean(item?.is_correct),
+      };
+    });
+  };
 
   const startEditQuestion = (q: MovieQuestion) => {
+    const qAnswerType = (q.answer_type || 'text') as 'text' | 'single_choice' | 'multiple_choice';
     setEditingQId(q.id);
     setEditQData({
       question_text: q.question_text || '',
       answer_text: q.answer_text || '',
+      answer_type: qAnswerType,
+      answer_options: normalizeOptionsForEdit(q.answer_options),
       timecode_start: q.timecode_start !== null && q.timecode_start !== undefined ? String(q.timecode_start) : '',
       timecode_end: q.timecode_end !== null && q.timecode_end !== undefined ? String(q.timecode_end) : '',
       host_comment: q.host_comment || '',
@@ -608,13 +634,59 @@ export default function MovieEditPage() {
     });
   };
 
+  const handleEditOptionTextChange = (idx: number, text: string) => {
+    setEditQData((prev) => ({
+      ...prev,
+      answer_options: prev.answer_options.map((opt, i) => (i === idx ? { ...opt, text } : opt)),
+    }));
+  };
+
+  const handleEditOptionCorrectToggle = (idx: number) => {
+    setEditQData((prev) => ({
+      ...prev,
+      answer_options: prev.answer_options.map((opt, i) => {
+        if (prev.answer_type === 'single_choice') {
+          return { ...opt, is_correct: i === idx };
+        }
+        return i === idx ? { ...opt, is_correct: !opt.is_correct } : opt;
+      }),
+    }));
+  };
+
   const handleSaveEditQuestion = async (qId: number) => {
-    if (!editQData.question_text.trim() || !editQData.answer_text.trim()) return;
+    if (!editQData.question_text.trim()) return;
+
+    let finalAnswerText = editQData.answer_text.trim();
+    let validOptions: QuizOption[] | null = null;
+
+    if (editQData.answer_type !== 'text') {
+      validOptions = editQData.answer_options
+        .filter((o) => o.text.trim() !== '')
+        .map((o, idx) => ({ ...o, label: letters[idx] || String(idx + 1), text: o.text.trim() }));
+
+      if (validOptions.length < 2) {
+        alert('Добавьте минимум 2 заполненных варианта ответа');
+        return;
+      }
+      const correctOpts = validOptions.filter((o) => o.is_correct);
+      if (correctOpts.length === 0) {
+        alert('Отметьте хотя бы один правильный вариант ответа');
+        return;
+      }
+      finalAnswerText = correctOpts.map((o) => `${o.label}) ${o.text}`).join(', ');
+    } else if (!finalAnswerText) {
+      alert('Укажите правильный ответ');
+      return;
+    }
+
     setSavingEditQ(true);
     try {
       const payload = {
+        question_type: 'movie',
         question_text: editQData.question_text.trim(),
-        answer_text: editQData.answer_text.trim(),
+        answer_text: finalAnswerText,
+        answer_type: editQData.answer_type,
+        answer_options: validOptions,
         timecode_start: editQData.timecode_start !== '' ? Number(editQData.timecode_start) : '',
         timecode_end: editQData.timecode_end !== '' ? Number(editQData.timecode_end) : '',
         host_comment: editQData.host_comment.trim() || '',
@@ -645,7 +717,6 @@ export default function MovieEditPage() {
   if (loading) return <div className="p-8 text-gray-500">Загрузка...</div>;
 
   const cutDurationSec = Math.max(0, hmsToSeconds(cutEndStr) - hmsToSeconds(cutStartStr));
-
   return (
     <div className="space-y-6 max-w-4xl">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -772,7 +843,6 @@ export default function MovieEditPage() {
                 </button>
               </div>
             </div>
-
             {cutterMode === 'browser' ? (
               <div className="space-y-3">
                 <label className="btn-primary btn-sm cursor-pointer inline-block">
@@ -1052,7 +1122,6 @@ export default function MovieEditPage() {
           </div>
         )}
 
-
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-2">
           {(videoClipPath || (!isHost && canEdit)) && (
             <div className="space-y-3">
@@ -1109,7 +1178,6 @@ export default function MovieEditPage() {
           </div>
         </div>
       </div>
-
       {/* 3. Вопросы для Киноквиза */}
       <div className="card p-6 space-y-4">
         <h2 className="text-lg font-semibold">3. Вопросы для Киноквиза ({questions.length})</h2>
@@ -1130,6 +1198,54 @@ export default function MovieEditPage() {
                         onChange={(e) => setEditQData({ ...editQData, question_text: e.target.value })}
                       />
                     </div>
+                    <div>
+                      <label className="label">Тип вопроса</label>
+                      <select
+                        className="select"
+                        value={editQData.answer_type}
+                        onChange={(e) => {
+                          const nextType = e.target.value as 'text' | 'single_choice' | 'multiple_choice';
+                          setEditQData((prev) => ({
+                            ...prev,
+                            answer_type: nextType,
+                            answer_options:
+                              nextType === 'single_choice' && !prev.answer_options.some((o) => o.is_correct)
+                                ? prev.answer_options.map((o, i) => ({ ...o, is_correct: i === 0 }))
+                                : prev.answer_options,
+                          }));
+                        }}
+                      >
+                        <option value="text">Текстовый ответ (пишут на бланке)</option>
+                        <option value="single_choice">Тест: выбор ОДНОГО варианта (A, B, C, D)</option>
+                        <option value="multiple_choice">Тест: выбор НЕСКОЛЬКИХ вариантов</option>
+                      </select>
+                    </div>
+                    {editQData.answer_type !== 'text' && (
+                      <div className="p-3 bg-blue-50/60 border border-blue-200 rounded-lg space-y-2">
+                        <div className="text-xs font-semibold text-blue-800">
+                          Варианты ответа (отметьте правильный{editQData.answer_type === 'multiple_choice' ? 'е' : ''}):
+                        </div>
+                        {editQData.answer_options.map((opt, oIdx) => (
+                          <div key={oIdx} className="flex items-center gap-2">
+                            <input
+                              type={editQData.answer_type === 'single_choice' ? 'radio' : 'checkbox'}
+                              name={`edit_movie_correct_option_${q.id}`}
+                              checked={opt.is_correct}
+                              onChange={() => handleEditOptionCorrectToggle(oIdx)}
+                              className="w-4 h-4 text-green-600 cursor-pointer"
+                            />
+                            <span className="font-bold text-sm w-5">{letters[oIdx]})</span>
+                            <input
+                              type="text"
+                              className="input py-1.5 text-sm bg-white"
+                              placeholder={`Вариант ${letters[oIdx]}`}
+                              value={opt.text}
+                              onChange={(e) => handleEditOptionTextChange(oIdx, e.target.value)}
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    )}
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                       <div>
                         <label className="label">Правильный ответ *</label>
@@ -1185,7 +1301,6 @@ export default function MovieEditPage() {
                       </label>
                     </div>
 
-                    {/* Отдельный кадр/ребус или видео в окне редактирования */}
                     <div className="p-3 rounded-lg bg-gray-50 border space-y-2">
                       <div className="text-xs font-semibold text-gray-700">
                         Отдельный кадр/ребус или видео к этому вопросу
@@ -1281,173 +1396,176 @@ export default function MovieEditPage() {
                       )}
                     </div>
 
-                    <div className="flex md:flex-col gap-2 self-start shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => startEditQuestion(q)}
-                        className="btn-secondary btn-sm"
-                      >
-                        Редактировать
-                      </button>
-                      <label className="btn-secondary btn-sm cursor-pointer text-center">
-                        {uploadingQMediaId === q.id ? 'Загрузка...' : q.media_path ? 'Заменить медиа' : '+ Кадр/Видео'}
-                        <input
-                          type="file"
-                          accept="image/*,video/mp4,video/webm"
-                          className="hidden"
-                          disabled={uploadingQMediaId === q.id}
-                          onChange={(e) => {
-                            const f = e.target.files?.[0];
-                            if (f) handleUploadExistingQMedia(q.id, f);
-                          }}
-                        />
-                      </label>
-                      <button onClick={() => handleDeleteQuestion(q.id)} className="btn-danger btn-sm">
-                        Удалить
-                      </button>
-                    </div>
+                    {canEdit && (
+                      <div className="flex md:flex-col gap-2 self-start shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => startEditQuestion(q)}
+                          className="btn-secondary btn-sm"
+                        >
+                          Редактировать
+                        </button>
+                        <label className="btn-secondary btn-sm cursor-pointer text-center">
+                          {uploadingQMediaId === q.id ? 'Загрузка...' : q.media_path ? 'Заменить медиа' : '+ Кадр/Видео'}
+                          <input
+                            type="file"
+                            accept="image/*,video/mp4,video/webm"
+                            className="hidden"
+                            disabled={uploadingQMediaId === q.id}
+                            onChange={(e) => {
+                              const f = e.target.files?.[0];
+                              if (f) handleUploadExistingQMedia(q.id, f);
+                            }}
+                          />
+                        </label>
+                        <button onClick={() => handleDeleteQuestion(q.id)} className="btn-danger btn-sm">
+                          Удалить
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
             ))}
           </div>
         )}
-
-        <form onSubmit={handleAddQuestion} className="border-t pt-4 space-y-3">
-          <h3 className="font-medium text-gray-800">Добавить вопрос к этому фильму</h3>
-          <div>
-            <label className="label">Текст вопроса *</label>
-            <textarea
-              className="textarea"
-              rows={2}
-              placeholder="Например: Из какого фильма этот эпизод?"
-              value={qText}
-              onChange={(e) => setQText(e.target.value)}
-              required
-            />
-          </div>
-          <div>
-            <label className="label">Тип вопроса</label>
-            <select
-              className="select"
-              value={qType}
-              onChange={(e) => {
-                const nextType = e.target.value as any;
-                setQType(nextType);
-                if (nextType === 'single_choice') {
-                  setQOptions((prev) => prev.map((o, i) => ({ ...o, is_correct: i === 0 })));
-                }
-              }}
-            >
-              <option value="text">Текстовый ответ (пишут на бланке)</option>
-              <option value="single_choice">Тест: выбор ОДНОГО варианта (A, B, C, D)</option>
-              <option value="multiple_choice">Тест: выбор НЕСКОЛЬКИХ вариантов</option>
-            </select>
-          </div>
-
-          {qType !== 'text' && (
-            <div className="p-3 bg-blue-50/60 border border-blue-200 rounded-lg space-y-2">
-              <div className="text-xs font-semibold text-blue-800">
-                Варианты ответа (отметьте правильный{qType === 'multiple_choice' ? 'е' : ''}):
-              </div>
-              {qOptions.map((opt, idx) => (
-                <div key={idx} className="flex items-center gap-2">
-                  <input
-                    type={qType === 'single_choice' ? 'radio' : 'checkbox'}
-                    name="movie_correct_option"
-                    checked={opt.is_correct}
-                    onChange={() => handleOptionCorrectToggle(idx)}
-                    className="w-4 h-4 text-green-600 cursor-pointer"
-                  />
-                  <span className="font-bold text-sm w-5">{letters[idx]})</span>
-                  <input
-                    type="text"
-                    className="input py-1.5 text-sm bg-white"
-                    placeholder={`Вариант ${letters[idx]}`}
-                    value={opt.text}
-                    onChange={(e) => handleOptionChange(idx, e.target.value)}
-                  />
-                </div>
-              ))}
-            </div>
-          )}
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        {canEdit && (
+          <form onSubmit={handleAddQuestion} className="border-t pt-4 space-y-3">
+            <h3 className="font-medium text-gray-800">Добавить вопрос к этому фильму</h3>
             <div>
-              <label className="label">Правильный ответ *</label>
-              <input
-                type="text"
-                className="input"
-                placeholder="Брат (1997)"
-                value={qAnswer}
-                onChange={(e) => setQAnswer(e.target.value)}
+              <label className="label">Текст вопроса *</label>
+              <textarea
+                className="textarea"
+                rows={2}
+                placeholder="Например: Из какого фильма этот эпизод?"
+                value={qText}
+                onChange={(e) => setQText(e.target.value)}
                 required
               />
             </div>
             <div>
-              <label className="label">Старт видео (сек)</label>
-              <input
-                type="number"
-                step="0.5"
-                min="0"
-                className="input"
-                placeholder="0"
-                value={qStart}
-                onChange={(e) => setQStart(e.target.value)}
-              />
+              <label className="label">Тип вопроса</label>
+              <select
+                className="select"
+                value={qType}
+                onChange={(e) => {
+                  const nextType = e.target.value as any;
+                  setQType(nextType);
+                  if (nextType === 'single_choice') {
+                    setQOptions((prev) => prev.map((o, i) => ({ ...o, is_correct: i === 0 })));
+                  }
+                }}
+              >
+                <option value="text">Текстовый ответ (пишут на бланке)</option>
+                <option value="single_choice">Тест: выбор ОДНОГО варианта (A, B, C, D)</option>
+                <option value="multiple_choice">Тест: выбор НЕСКОЛЬКИХ вариантов</option>
+              </select>
             </div>
+
+            {qType !== 'text' && (
+              <div className="p-3 bg-blue-50/60 border border-blue-200 rounded-lg space-y-2">
+                <div className="text-xs font-semibold text-blue-800">
+                  Варианты ответа (отметьте правильный{qType === 'multiple_choice' ? 'е' : ''}):
+                </div>
+                {qOptions.map((opt, idx) => (
+                  <div key={idx} className="flex items-center gap-2">
+                    <input
+                      type={qType === 'single_choice' ? 'radio' : 'checkbox'}
+                      name="movie_correct_option"
+                      checked={opt.is_correct}
+                      onChange={() => handleOptionCorrectToggle(idx)}
+                      className="w-4 h-4 text-green-600 cursor-pointer"
+                    />
+                    <span className="font-bold text-sm w-5">{letters[idx]})</span>
+                    <input
+                      type="text"
+                      className="input py-1.5 text-sm bg-white"
+                      placeholder={`Вариант ${letters[idx]}`}
+                      value={opt.text}
+                      onChange={(e) => handleOptionChange(idx, e.target.value)}
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div>
+                <label className="label">Правильный ответ *</label>
+                <input
+                  type="text"
+                  className="input"
+                  placeholder="Брат (1997)"
+                  value={qAnswer}
+                  onChange={(e) => setQAnswer(e.target.value)}
+                  required={qType === 'text'}
+                />
+              </div>
+              <div>
+                <label className="label">Старт видео (сек)</label>
+                <input
+                  type="number"
+                  step="0.5"
+                  min="0"
+                  className="input"
+                  placeholder="0"
+                  value={qStart}
+                  onChange={(e) => setQStart(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="label">Конец видео (сек)</label>
+                <input
+                  type="number"
+                  step="0.5"
+                  min="0"
+                  className="input"
+                  placeholder="30"
+                  value={qEnd}
+                  onChange={(e) => setQEnd(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-center pt-1">
+              <div>
+                <label className="label">Отдельный кадр/ребус или видео к вопросу</label>
+                <input
+                  type="file"
+                  accept="image/*,video/mp4,video/webm"
+                  className="input text-sm"
+                  onChange={(e) => setQMediaFile(e.target.files?.[0] || null)}
+                />
+              </div>
+              <label className="flex items-center gap-2 cursor-pointer pt-5">
+                <input
+                  type="checkbox"
+                  className="w-4 h-4 rounded text-blue-600"
+                  checked={qAutoPlay}
+                  onChange={(e) => setQAutoPlay(e.target.checked)}
+                />
+                <span className="text-sm font-medium text-gray-800">
+                  Показывать видеоотрывок фильма автоматически
+                </span>
+              </label>
+            </div>
+
             <div>
-              <label className="label">Конец видео (сек)</label>
+              <label className="label">Комментарий для ведущего (необязательно)</label>
               <input
-                type="number"
-                step="0.5"
-                min="0"
+                type="text"
                 className="input"
-                placeholder="30"
-                value={qEnd}
-                onChange={(e) => setQEnd(e.target.value)}
+                placeholder="Интересный факт о фильме"
+                value={qComment}
+                onChange={(e) => setQComment(e.target.value)}
               />
             </div>
-          </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-center pt-1">
-            <div>
-              <label className="label">Отдельный кадр/ребус или видео к вопросу</label>
-              <input
-                type="file"
-                accept="image/*,video/mp4,video/webm"
-                className="input text-sm"
-                onChange={(e) => setQMediaFile(e.target.files?.[0] || null)}
-              />
-            </div>
-            <label className="flex items-center gap-2 cursor-pointer pt-5">
-              <input
-                type="checkbox"
-                className="w-4 h-4 rounded text-blue-600"
-                checked={qAutoPlay}
-                onChange={(e) => setQAutoPlay(e.target.checked)}
-              />
-              <span className="text-sm font-medium text-gray-800">
-                Показывать видеоотрывок фильма автоматически
-              </span>
-            </label>
-          </div>
-
-          <div>
-            <label className="label">Комментарий для ведущего (необязательно)</label>
-            <input
-              type="text"
-              className="input"
-              placeholder="Интересный факт о фильме"
-              value={qComment}
-              onChange={(e) => setQComment(e.target.value)}
-            />
-          </div>
-
-          <button type="submit" disabled={addingQ} className="btn-primary">
-            {addingQ ? 'Добавление...' : '+ Добавить вопрос'}
-          </button>
-        </form>
+            <button type="submit" disabled={addingQ} className="btn-primary">
+              {addingQ ? 'Добавление...' : '+ Добавить вопрос'}
+            </button>
+          </form>
+        )}
       </div>
     </div>
   );

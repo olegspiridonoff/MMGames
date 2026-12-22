@@ -1,6 +1,7 @@
 .env.example
 .gitignore
 README.md
+database/migration_001.sql
 database/schema.sql
 database/seed.sql
 index.html
@@ -41,6 +42,7 @@ src/App.tsx
 src/admin/components/Layout/AdminLayout.tsx
 src/admin/components/Layout/Header.tsx
 src/admin/components/Layout/Sidebar.tsx
+src/admin/components/Music/VoiceKaraokeEditor.tsx
 src/admin/hooks/useAuth.ts
 src/admin/pages/Dashboard.tsx
 src/admin/pages/LoginPage.tsx
@@ -51,9 +53,14 @@ src/admin/pages/MusicTracksPage.tsx
 src/admin/pages/QuizBuilderPage.tsx
 src/admin/pages/ThemesPage.tsx
 src/admin/pages/UsersPage.tsx
+src/admin/pages/VoiceShowBuilderPage.tsx
 src/game/components/BackgroundEffects.tsx
+src/game/components/QrCodeBox.tsx
 src/game/components/ScaleToScreen.tsx
 src/game/pages/QuizGameScreen.tsx
+src/game/pages/VoiceJuryPage.tsx
+src/game/pages/VoiceMicMobilePage.tsx
+src/game/pages/VoiceShowGameScreen.tsx
 src/index.css
 src/main.tsx
 src/shared/types/game.ts
@@ -80,4 +87,5 @@ vite.config.ts
 workers/README.md
 workers/cut_midi.py
 workers/requirements.txt
+workers/run_score_vocal.php
 workers/score_vocal.py
