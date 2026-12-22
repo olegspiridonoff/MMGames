@@ -161,13 +161,15 @@ class WorkerRunner
     }
 
     /**
-     * Запустить separate_and_midi.py — разделение MP3 на минус + а-капеллу и генерация MIDI.
+     * Запустить separate_and_midi.py — разделение MP3 на минус + а-капеллу (MP3) и генерация MIDI.
      */
     public function separateAndMidi(
         string $inputMp3Path,
         string $musicDir,
         string $midiOutPath,
-        string $prefix
+        string $prefix,
+        string $minusBitrate = '192k',
+        string $vocalsBitrate = '128k'
     ): array {
         $script = $this->workersPath . DIRECTORY_SEPARATOR . 'separate_and_midi.py';
         if (!file_exists($script)) {
@@ -175,12 +177,17 @@ class WorkerRunner
         }
 
         $modelDir = $this->workersPath . DIRECTORY_SEPARATOR . 'models_cache';
+        $ffmpegBin = getenv('FFMPEG_PATH') ?: 'ffmpeg';
+
         $args = [
             '--input', $inputMp3Path,
             '--music-dir', $musicDir,
             '--midi-path', $midiOutPath,
             '--prefix', $prefix,
             '--model-dir', $modelDir,
+            '--ffmpeg', $ffmpegBin,
+            '--minus-bitrate', $minusBitrate,
+            '--vocals-bitrate', $vocalsBitrate,
         ];
 
         $result = $this->execute($script, $args);
@@ -190,6 +197,83 @@ class WorkerRunner
 
         return $result['data'];
     }
+
+    /**
+     * Быстрая генерация MIDI из уже извлечённой а-капеллы (--vocals-only).
+     */
+    public function vocalsToMidi(string $vocalsPath, string $midiOutPath): array
+    {
+        $script = $this->workersPath . DIRECTORY_SEPARATOR . 'separate_and_midi.py';
+        if (!file_exists($script)) {
+            throw new \RuntimeException("Worker script not found: {$script}");
+        }
+
+        $args = [
+            '--input', $vocalsPath,
+            '--music-dir', dirname($vocalsPath),
+            '--midi-path', $midiOutPath,
+            '--prefix', 'voc_' . time(),
+            '--vocals-only',
+        ];
+
+        $result = $this->execute($script, $args);
+        if (!$result['success']) {
+            throw new \RuntimeException('Vocals to MIDI failed: ' . ($result['error'] ?? 'Unknown error'));
+        }
+
+        return $result['data'];
+    }
+
+
+    /**
+     * Запустить align_lyrics.py — пословная синхронизация текста по а-капелле (Enhanced LRC).
+     */
+    public function alignLyrics(
+        string $vocalsPath,
+        string $outputLrcPath,
+        string $lyricsText = '',
+        string $modelSize = 'base',
+        string $language = 'auto'
+    ): array {
+        $script = $this->workersPath . DIRECTORY_SEPARATOR . 'align_lyrics.py';
+        if (!file_exists($script)) {
+            throw new \RuntimeException("Worker script not found: {$script}");
+        }
+
+        $modelDir = $this->workersPath . DIRECTORY_SEPARATOR . 'models_cache';
+        $textTmp = '';
+
+        $args = [
+            '--vocals', $vocalsPath,
+            '--output-lrc', $outputLrcPath,
+            '--model', $modelSize,
+            '--model-dir', $modelDir,
+            '--language', $language,
+        ];
+
+        if (trim($lyricsText) !== '') {
+            $textTmp = $outputLrcPath . '.src.txt';
+            file_put_contents($textTmp, $lyricsText);
+            $args[] = '--lyrics-file';
+            $args[] = $textTmp;
+        }
+
+        try {
+            $result = $this->execute($script, $args);
+        } finally {
+            if ($textTmp !== '' && file_exists($textTmp)) {
+                @unlink($textTmp);
+            }
+        }
+
+        if (!$result['success']) {
+            throw new \RuntimeException('Lyrics alignment failed: ' . ($result['error'] ?? 'Unknown error'));
+        }
+
+        return $result['data'];
+    }
+
+
 
 
     /**
@@ -294,12 +378,17 @@ class WorkerRunner
         $output = json_decode($stdout, true);
 
         if (json_last_error() !== JSON_ERROR_NONE) {
+            $tailErr = trim(mb_substr($stderr, -1200));
+            $tailOut = trim(mb_substr($stdout, -400));
             return [
                 'success' => false,
                 'data'    => null,
-                'error'   => 'Worker did not return valid JSON. Exit code: ' . $exitCode . '. Stderr: ' . $stderr,
+                'error'   => 'Worker did not return valid JSON. Exit code: ' . $exitCode
+                    . ($tailErr !== '' ? '. Stderr: ' . $tailErr : '')
+                    . ($tailOut !== '' ? '. Stdout: ' . $tailOut : ''),
             ];
         }
+
 
         return $output;
 

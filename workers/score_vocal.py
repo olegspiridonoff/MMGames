@@ -171,16 +171,7 @@ def align_vocal_to_reference(
     octave_invariant: bool = True
 ) -> dict:
     """
-    Выровнять вокал с эталоном и рассчитать метрики.
-    
-    Октавная инвариантность: при сравнении питча учитываем сдвиг ±12 полутонов,
-    чтобы мужской и женский вокал оценивались одинаково.
-    
-    Компенсация задержки микрофона: вычисляем сдвиг между началом первой ноты
-    эталона и первым вокализованным кадром вокала (если в пределах ±3 сек).
-    
-    Returns:
-        Словарь с метриками
+    Выровнять вокал с эталоном и рассчитать метрики с автоподбором сдвига WebRTC.
     """
     if len(reference_melody) == 0:
         return {
@@ -192,24 +183,128 @@ def align_vocal_to_reference(
             'total_frames': 0,
             'voiced_frames': 0
         }
-    
-    # Конвертируем вокальные частоты в MIDI-ноты
-    vocal_midi_notes = np.array([hz_to_midi_note(f) if f > 0 else 0 for f in vocal_f0])
-    
-    # Фильтруем только вокализованные кадры
-    voiced_mask = vocal_voiced > 0.3  # Порог вокализации
+
+    vocal_midi_notes = np.array([hz_to_midi_note(f) if f > 0 else 0.0 for f in vocal_f0])
+    voiced_mask = (vocal_voiced > 0.40) & (vocal_midi_notes > 0)
     voiced_indices = np.where(voiced_mask)[0]
-    
-    if len(voiced_indices) == 0:
+
+    total_frames = len(vocal_f0)
+    voiced_frames = len(voiced_indices)
+
+    if voiced_frames < 5:
         return {
             'pitch_accuracy': 0.0,
             'timing_accuracy': 0.0,
             'coverage': 0.0,
             'avg_semitone_error': 0.0,
             'avg_time_error_ms': 0,
-            'total_frames': len(vocal_f0),
-            'voiced_frames': 0
+            'total_frames': int(total_frames),
+            'voiced_frames': int(voiced_frames)
         }
+
+    ref_starts = np.array([r[0] for r in reference_melody], dtype=np.float32)
+    ref_ends = np.array([r[1] for r in reference_melody], dtype=np.float32)
+    ref_pitches = np.array([r[2] for r in reference_melody], dtype=np.float32)
+
+    raw_times = vocal_times[voiced_indices]
+    raw_notes = vocal_midi_notes[voiced_indices]
+
+    # Подбираем оптимальный сдвиг задержки в диапазоне [-2.0, +2.0] сек с шагом 0.1 сек
+    best_offset = 0.0
+    best_score_hint = -1.0
+    sample_step = max(1, len(raw_times) // 250)
+    sub_times = raw_times[::sample_step]
+    sub_notes = raw_notes[::sample_step]
+
+    for cand_offset in np.arange(-2.0, 2.05, 0.1):
+        shifted = sub_times + cand_offset
+        hits = 0
+        for t, note in zip(shifted, sub_notes):
+            in_note = np.where((ref_starts - 0.25 <= t) & (t <= ref_ends + 0.25))[0]
+            if len(in_note) > 0:
+                diffs = np.abs(note - ref_pitches[in_note])
+                if octave_invariant:
+                    diffs = np.minimum(diffs, np.minimum(
+                        np.abs(note - (ref_pitches[in_note] + 12.0)),
+                        np.abs(note - (ref_pitches[in_note] - 12.0))
+                    ))
+                if float(np.min(diffs)) <= 1.5:
+                    hits += 1
+        if hits > best_score_hint:
+            best_score_hint = hits
+            best_offset = float(cand_offset)
+
+    aligned_times = raw_times + best_offset
+
+    pitch_scores = []
+    pitch_errors = []
+    time_errors = []
+    covered_notes = set()
+
+    for t, note in zip(aligned_times, raw_notes):
+        # Расстояние от точки t до каждого интервала [ref_start, ref_end]
+        dist_before = np.maximum(0.0, ref_starts - t)
+        dist_after = np.maximum(0.0, t - ref_ends)
+        dists = np.maximum(dist_before, dist_after)
+
+        min_idx = int(np.argmin(dists))
+        min_dist = float(dists[min_idx])
+
+        # Игнорируем случайные звуки в длинных инструментальных проигрышах (> 2.0 сек от нот)
+        if min_dist > 2.0:
+            continue
+
+        ref_pitch = float(ref_pitches[min_idx])
+        semitone_diff = abs(float(note) - ref_pitch)
+        if octave_invariant:
+            semitone_diff = min(
+                semitone_diff,
+                abs(float(note) - (ref_pitch + 12.0)),
+                abs(float(note) - (ref_pitch - 12.0)),
+            )
+
+        # Плавная оценка точности ноты (1.0 при <= 1.0 полутона, линейно до 0 при 3.2 полутона)
+        if semitone_diff <= 1.0:
+            p_score = 1.0
+        elif semitone_diff >= 3.2:
+            p_score = 0.0
+        else:
+            p_score = 1.0 - (semitone_diff - 1.0) / 2.2
+
+        pitch_scores.append(p_score)
+        pitch_errors.append(semitone_diff)
+        time_errors.append(min_dist)
+        if min_dist <= 0.45:
+            covered_notes.add(min_idx)
+
+    if len(pitch_scores) == 0:
+        return {
+            'pitch_accuracy': 0.0,
+            'timing_accuracy': 0.0,
+            'coverage': 0.0,
+            'avg_semitone_error': 0.0,
+            'avg_time_error_ms': 0,
+            'total_frames': int(total_frames),
+            'voiced_frames': int(voiced_frames)
+        }
+
+    pitch_accuracy = float(np.mean(pitch_scores))
+    avg_time_error = float(np.mean(time_errors))
+    timing_accuracy = max(0.0, min(1.0, 1.0 - avg_time_error / 1.2))
+    coverage = min(1.0, len(covered_notes) / max(1, len(reference_melody)))
+    avg_semitone_error = float(np.mean(pitch_errors))
+    avg_time_error_ms = int(round(avg_time_error * 1000))
+
+    return {
+        'pitch_accuracy': round(pitch_accuracy, 4),
+        'timing_accuracy': round(timing_accuracy, 4),
+        'coverage': round(coverage, 4),
+        'avg_semitone_error': round(avg_semitone_error, 2),
+        'avg_time_error_ms': avg_time_error_ms,
+        'total_frames': int(total_frames),
+        'voiced_frames': int(voiced_frames)
+    }
+
     
     # Компенсация задержки микрофона
     # Вычисляем сдвиг между началом первой ноты эталона и первым вокализованным кадром

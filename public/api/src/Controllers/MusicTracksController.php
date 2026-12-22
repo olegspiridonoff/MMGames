@@ -328,7 +328,7 @@ class MusicTracksController
         $uploader = new FileUploader();
 
         // Удаляем все медиафайлы
-        $mediaFields = ['full_track_path', 'video_clip_path', 'midi_full_path', 'minus_path', 'subtitle_path'];
+        $mediaFields = ['full_track_path', 'video_clip_path', 'midi_full_path', 'minus_path', 'vocals_path', 'subtitle_path'];
         foreach ($mediaFields as $field) {
             if (!empty($track[$field])) {
                 $uploader->delete($track[$field]);
@@ -621,6 +621,87 @@ class MusicTracksController
     }
 
     /**
+     * POST /api/v1/music-tracks/{id}/midi/from-vocals
+     * Быстро перегенерировать эталонный MIDI и нарезки из уже сохранённой а-капеллы.
+     */
+    public function generateMidiFromVocals(Request $request, int $id): void
+    {
+        $db = Database::getInstance();
+        $track = $db->fetch('SELECT * FROM music_tracks WHERE id = :id', [':id' => $id]);
+        if (!$track) {
+            Response::notFound('Music track not found');
+            return;
+        }
+
+        if (!$this->canModifyTrack($this->getAuthContext($request), $track)) {
+            Response::error('Вы можете редактировать только свои личные треки', 403);
+            return;
+        }
+
+        if (empty($track['vocals_path'])) {
+            Response::error('У трека нет извлечённой а-капеллы', 422);
+            return;
+        }
+
+        $uploader = new FileUploader();
+        $vocalsPath = $uploader->urlToPath($track['vocals_path']);
+        if (!$vocalsPath || !file_exists($vocalsPath)) {
+            Response::error('Файл а-капеллы не найден на диске', 404);
+            return;
+        }
+
+        $uploadBase = rtrim((string) getenv('UPLOAD_PATH'), '\\/');
+        $midiFullDir = $uploadBase . DIRECTORY_SEPARATOR . 'midi' . DIRECTORY_SEPARATOR . 'full';
+        if (!is_dir($midiFullDir)) {
+            mkdir($midiFullDir, 0755, true);
+        }
+
+        $midiFilename = 'voc_' . $id . '_' . time() . '.mid';
+        $midiOutPath = $midiFullDir . DIRECTORY_SEPARATOR . $midiFilename;
+        $midiUrl = '/uploads/midi/full/' . $midiFilename;
+
+        try {
+            $runner = new WorkerRunner();
+            $res = $runner->vocalsToMidi($vocalsPath, $midiOutPath);
+
+            if (!empty($track['midi_full_path'])) {
+                $uploader->delete($track['midi_full_path']);
+            }
+            $db->execute(
+                'UPDATE music_tracks SET midi_full_path = :midi, has_melody_midi = 1 WHERE id = :id',
+                [':midi' => $midiUrl, ':id' => $id]
+            );
+
+            $oldCuts = $db->fetchAll('SELECT file_path FROM music_track_midi_cuts WHERE music_track_id = :id', [':id' => $id]);
+            foreach ($oldCuts as $oldCut) {
+                $uploader->delete($oldCut['file_path']);
+            }
+            $db->execute('DELETE FROM music_track_midi_cuts WHERE music_track_id = :id', [':id' => $id]);
+
+            $cutsDir = $uploadBase . DIRECTORY_SEPARATOR . 'midi' . DIRECTORY_SEPARATOR . 'cuts';
+            $cutResult = $runner->cutMidi($midiOutPath, $cutsDir);
+            foreach ($cutResult['cuts'] as $cut) {
+                $db->insert(
+                    'INSERT INTO music_track_midi_cuts (music_track_id, note_count, file_path) VALUES (:tid, :nc, :path)',
+                    [
+                        ':tid'  => $id,
+                        ':nc'   => $cut['note_count'],
+                        ':path' => '/uploads/midi/cuts/' . $cut['file'],
+                    ]
+                );
+            }
+
+            Response::success([
+                'midi_url'   => $midiUrl,
+                'note_count' => $res['note_count'] ?? 0,
+            ]);
+        } catch (\Throwable $e) {
+            Response::error('Ошибка генерации MIDI из а-капеллы: ' . $e->getMessage(), 500);
+        }
+    }
+
+
+    /**
      * GET /api/v1/music-tracks/{id}/midi-cuts
      * Получить список MIDI-нарезок.
      */
@@ -759,6 +840,131 @@ class MusicTracksController
 
         if ($jobId === '' || !file_exists($jobFile)) {
             Response::notFound('Задача разделения не найдена');
+            return;
+        }
+
+        $data = json_decode((string) file_get_contents($jobFile), true) ?: ['status' => 'processing'];
+        if (($data['status'] ?? '') !== 'processing') {
+            @unlink($jobFile);
+        }
+
+        Response::success($data);
+    }
+
+    /**
+     * POST /api/v1/music-tracks/{id}/align-lyrics
+     * Запустить в фоне пословную синхронизацию текста песни (Enhanced LRC).
+     */
+    public function alignLyrics(Request $request, int $id): void
+    {
+        $db = Database::getInstance();
+        $track = $db->fetch('SELECT * FROM music_tracks WHERE id = :id', [':id' => $id]);
+        if (!$track) {
+            Response::notFound('Music track not found');
+            return;
+        }
+
+        if (!$this->canModifyTrack($this->getAuthContext($request), $track)) {
+            Response::error('Нет прав на изменение этого трека', 403);
+            return;
+        }
+
+        if (empty($track['vocals_path']) && empty($track['full_track_path'])) {
+            Response::error('Сначала выполните разделение MP3 на а-капеллу или загрузите трек', 422);
+            return;
+        }
+
+        $rawLang = strtolower(trim((string) $request->input('language', '')));
+        if (!in_array($rawLang, ['ru', 'en', 'auto'], true)) {
+            $meta = ($track['title'] ?? '') . ' ' . ($track['artist'] ?? '');
+            $rawLang = preg_match('/[а-яА-ЯёЁ]/u', $meta) ? 'ru' : 'en';
+        }
+
+        $uploadBase = rtrim((string) getenv('UPLOAD_PATH'), '\\/');
+        $subDir = $uploadBase . DIRECTORY_SEPARATOR . 'subtitles';
+        if (!is_dir($subDir)) {
+            mkdir($subDir, 0755, true);
+        }
+
+        $jobId = $id . '_' . time() . '_' . random_int(100, 999);
+        $jobFile = $subDir . DIRECTORY_SEPARATOR . 'job_align_' . $jobId . '.json';
+        $srcTextFile = $subDir . DIRECTORY_SEPARATOR . 'job_align_' . $jobId . '.txt';
+
+        $lyricsText = (string) $request->input('lyrics_text', '');
+
+
+
+        file_put_contents($srcTextFile, $lyricsText);
+        file_put_contents($jobFile, json_encode(['status' => 'processing'], JSON_UNESCAPED_UNICODE));
+
+        $phpBin = PHP_BINARY ?: 'php';
+        if (stripos(basename($phpBin), 'php-cgi') !== false) {
+            $cliCandidate = dirname($phpBin) . DIRECTORY_SEPARATOR . 'php.exe';
+            if (file_exists($cliCandidate)) {
+                $phpBin = $cliCandidate;
+            }
+        }
+
+        $workersPath = getenv('WORKERS_PATH') ?: (dirname(__DIR__, 4) . DIRECTORY_SEPARATOR . 'workers');
+        $scriptPath = $workersPath . DIRECTORY_SEPARATOR . 'run_align.php';
+        $bootLog = $uploadBase . DIRECTORY_SEPARATOR . 'align_lyrics.log';
+        $psErrLog = $uploadBase . DIRECTORY_SEPARATOR . 'align_ps_err.log';
+
+        if (stripos(PHP_OS_FAMILY, 'Windows') !== false) {
+            try {
+                $psScript = sprintf(
+                    "Start-Process -FilePath '%s' -ArgumentList @('%s','%d','%s','%s') -WorkingDirectory '%s' -WindowStyle Hidden -RedirectStandardOutput '%s' -RedirectStandardError '%s'",
+                    str_replace("'", "''", $phpBin),
+                    str_replace("'", "''", $scriptPath),
+                    $id,
+                    $jobId,
+                    $rawLang,
+                    str_replace("'", "''", $workersPath),
+                    str_replace("'", "''", $bootLog),
+                    str_replace("'", "''", $psErrLog)
+                );
+
+                $encoded = base64_encode(mb_convert_encoding($psScript, 'UTF-16LE', 'UTF-8'));
+                $proc = proc_open(
+                    ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $encoded],
+                    [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+                    $pipes,
+                    $workersPath
+                );
+                if (!is_resource($proc)) {
+                    throw new \RuntimeException('Не удалось запустить powershell.exe');
+                }
+                fclose($pipes[0]);
+                fclose($pipes[1]);
+                fclose($pipes[2]);
+                proc_close($proc);
+            } catch (\Throwable $e) {
+                @unlink($jobFile);
+                @unlink($srcTextFile);
+                Response::error('Ошибка запуска синхронизации: ' . $e->getMessage(), 500);
+                return;
+            }
+        } else {
+            exec('"' . $phpBin . '" "' . $scriptPath . '" ' . $id . ' ' . $jobId . ' >>"' . $bootLog . '" 2>&1 &');
+        }
+
+        Response::success([
+            'status' => 'processing',
+            'job_id' => $jobId,
+        ]);
+    }
+
+    /**
+     * GET /api/v1/music-tracks/{id}/align-status?job_id=...
+     */
+    public function alignStatus(Request $request, int $id): void
+    {
+        $jobId = preg_replace('/[^a-zA-Z0-9_]/', '', (string) $request->query('job_id', ''));
+        $uploadBase = rtrim((string) getenv('UPLOAD_PATH'), '\\/');
+        $jobFile = $uploadBase . DIRECTORY_SEPARATOR . 'subtitles' . DIRECTORY_SEPARATOR . 'job_align_' . $jobId . '.json';
+
+        if ($jobId === '' || !file_exists($jobFile)) {
+            Response::notFound('Задача синхронизации не найдена');
             return;
         }
 

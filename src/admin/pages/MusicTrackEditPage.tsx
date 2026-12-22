@@ -42,6 +42,7 @@ export default function MusicTrackEditPage() {
   const [releaseYear, setReleaseYear] = useState('');
   const [fullTrackPath, setFullTrackPath] = useState<string | null>(null);
   const [minusPath, setMinusPath] = useState<string | null>(null);
+  const [vocalsPath, setVocalsPath] = useState<string | null>(null);
   const [videoClipPath, setVideoClipPath] = useState<string | null>(null);
   const [midiFullPath, setMidiFullPath] = useState<string | null>(null);
   const [subtitlePath, setSubtitlePath] = useState<string | null>(null);
@@ -103,6 +104,7 @@ export default function MusicTrackEditPage() {
       setReleaseYear(t.release_year ? String(t.release_year) : '');
       setFullTrackPath(t.full_track_path || null);
       setMinusPath(t.minus_path || null);
+	  setVocalsPath(t.vocals_path || null);
       setVideoClipPath(t.video_clip_path || null);
       setMidiFullPath(t.midi_full_path || null);
       setSubtitlePath(t.subtitle_path || null);
@@ -527,16 +529,20 @@ export default function MusicTrackEditPage() {
 
       <VoiceKaraokeEditor
         trackId={Number(id)}
+        trackTitle={title}
+        trackArtist={artist}
         canEdit={canEdit}
         isHost={isHost}
         fullTrackPath={fullTrackPath}
         minusPath={minusPath}
+        vocalsPath={vocalsPath}
         videoClipPath={videoClipPath}
         midiFullPath={midiFullPath}
         subtitlePath={subtitlePath}
         initialSubtitleContent={subtitleContent}
         onUpdated={loadTrack}
       />
+
 
       {/* 3. Вопросы для Квиза */}
       <div className="card p-6 space-y-4">

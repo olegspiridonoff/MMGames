@@ -4,18 +4,22 @@
 
 import { useState, useRef, useEffect } from 'react';
 import { api } from '../../../shared/utils/api';
-
-interface SyncLine {
-  timeSec: number | null;
-  text: string;
-}
+import {
+  LrcLine,
+  formatLrcTag,
+  parseEnhancedLrc,
+  serializeEnhancedLrc,
+} from '../../../shared/utils/lrcParser';
 
 interface VoiceKaraokeEditorProps {
   trackId: number;
+  trackTitle?: string;
+  trackArtist?: string;
   canEdit: boolean;
   isHost: boolean;
   fullTrackPath: string | null;
   minusPath: string | null;
+  vocalsPath: string | null;
   videoClipPath: string | null;
   midiFullPath: string | null;
   subtitlePath: string | null;
@@ -23,66 +27,15 @@ interface VoiceKaraokeEditorProps {
   onUpdated: () => void;
 }
 
-
-function formatLrcTag(sec: number): string {
-  const safe = Math.max(0, sec);
-  const mins = Math.floor(safe / 60);
-  const secs = Math.floor(safe % 60);
-  const hundredths = Math.floor((safe - Math.floor(safe)) * 100);
-  return `[${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${String(hundredths).padStart(2, '0')}]`;
-}
-
-function parseToSyncLines(raw: string | null): SyncLine[] {
-  if (!raw) return [];
-  const normalized = raw.replace(/\r\n/g, '\n').trim();
-  if (!normalized) return [];
-
-  if (normalized.includes('-->')) {
-    const blocks = normalized.split(/\n\s*\n/);
-    const out: SyncLine[] = [];
-    for (const b of blocks) {
-      const lines = b.split('\n').map((l) => l.trim()).filter(Boolean);
-      const tIdx = lines.findIndex((l) => l.includes('-->'));
-      if (tIdx !== -1) {
-        const m = lines[tIdx].match(/(\d{1,2}):(\d{2}):(\d{2})[.,](\d{1,3})/);
-        if (m) {
-          const timeSec =
-            parseInt(m[1], 10) * 3600 +
-            parseInt(m[2], 10) * 60 +
-            parseInt(m[3], 10) +
-            parseInt(m[4].padEnd(3, '0').slice(0, 3), 10) / 1000;
-          const text = lines.slice(tIdx + 1).join(' ').replace(/<[^>]+>/g, '').trim();
-          if (text) out.push({ timeSec, text });
-        }
-      }
-    }
-    if (out.length > 0) return out;
-  }
-
-  return normalized
-    .split('\n')
-    .map((line) => {
-      const m = line.match(/^\[(\d{1,2}):(\d{2})(?:[.,](\d{1,3}))?\]\s*(.*)$/);
-      if (m) {
-        const min = parseInt(m[1], 10);
-        const sec = parseInt(m[2], 10);
-        const msStr = (m[3] || '0').padEnd(3, '0').slice(0, 3);
-        return {
-          timeSec: min * 60 + sec + parseInt(msStr, 10) / 1000,
-          text: m[4].trim(),
-        };
-      }
-      return { timeSec: null, text: line.trim() };
-    })
-    .filter((l) => l.text.length > 0);
-}
-
 export default function VoiceKaraokeEditor({
   trackId,
+  trackTitle,
+  trackArtist,
   canEdit,
   isHost,
   fullTrackPath,
   minusPath,
+  vocalsPath,
   midiFullPath,
   subtitlePath,
   videoClipPath,
@@ -94,7 +47,41 @@ export default function VoiceKaraokeEditor({
   const [uploadingSub, setUploadingSub] = useState(false);
   const [savingLrc, setSavingLrc] = useState(false);
   const [uploadingVideo, setUploadingVideo] = useState(false);
-  
+  const [separating, setSeparating] = useState(false);
+  const [aligning, setAligning] = useState(false);
+  const [extractedVocalsUrl, setExtractedVocalsUrl] = useState<string | null>(null);
+
+  const detectDefaultLang = (t?: string, a?: string): 'ru' | 'en' => {
+    const combined = `${t || ''} ${a || ''}`;
+    return /[а-яА-ЯёЁ]/.test(combined) ? 'ru' : 'en';
+  };
+
+  const [alignLang, setAlignLang] = useState<'ru' | 'en'>(() =>
+    detectDefaultLang(trackTitle, trackArtist)
+  );
+
+  useEffect(() => {
+    setAlignLang(detectDefaultLang(trackTitle, trackArtist));
+  }, [trackTitle, trackArtist]);
+
+  const effectiveVocalsUrl = extractedVocalsUrl || vocalsPath;
+
+
+  const [rawTextMode, setRawTextMode] = useState(false);
+  const [rawDraft, setRawDraft] = useState(initialSubtitleContent || '');
+  const [lines, setLines] = useState<LrcLine[]>(() => parseEnhancedLrc(initialSubtitleContent));
+  const [activeCursor, setActiveCursor] = useState(0);
+  const [currentPlaySec, setCurrentPlaySec] = useState(0);
+
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const previewSrc = minusPath || fullTrackPath;
+
+  useEffect(() => {
+    setRawDraft(initialSubtitleContent || '');
+    setLines(parseEnhancedLrc(initialSubtitleContent));
+    setActiveCursor(0);
+  }, [initialSubtitleContent]);
+
   const handleUploadVideo = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -109,9 +96,6 @@ export default function VoiceKaraokeEditor({
       setUploadingVideo(false);
     }
   };
-  const [separating, setSeparating] = useState(false);
-  const [extractedVocalsUrl, setExtractedVocalsUrl] = useState<string | null>(null);
-
   const handleAutoSeparate = async () => {
     if (!fullTrackPath) return;
     if (
@@ -165,23 +149,72 @@ export default function VoiceKaraokeEditor({
     }
   };
 
+  const handleAlignLyrics = async () => {
+    if (!effectiveVocalsUrl && !fullTrackPath) return;
+    if (
+      !confirm(
+        'Запустить пословную синхронизацию текста песни по а-капелле через ИИ (stable-ts)? Если текст уже введён — он будет привязан по словам; если пуст — распознается автоматически.'
+      )
+    ) {
+      return;
+    }
 
-  // Состояние визуального редактора строк
-  const [rawTextMode, setRawTextMode] = useState(false);
-  const [rawDraft, setRawDraft] = useState(initialSubtitleContent || '');
-  const [lines, setLines] = useState<SyncLine[]>(() => parseToSyncLines(initialSubtitleContent));
-  const [activeCursor, setActiveCursor] = useState(0);
-  const [currentPlaySec, setCurrentPlaySec] = useState(0);
+    setAligning(true);
+    try {
+      const currentText = rawTextMode
+        ? rawDraft
+        : lines.length > 0
+          ? serializeEnhancedLrc(lines)
+          : rawDraft;
 
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-  const previewSrc = minusPath || fullTrackPath;
+      const startRes = await api.post<{ job_id: string }>(`/music-tracks/${trackId}/align-lyrics`, {
+        lyrics_text: currentText,
+        language: alignLang,
+      });
 
-  useEffect(() => {
-    setRawDraft(initialSubtitleContent || '');
-    setLines(parseToSyncLines(initialSubtitleContent));
-    setActiveCursor(0);
-  }, [initialSubtitleContent]);
+      const jobId = startRes.data?.job_id;
+      if (!jobId) throw new Error('Сервер не вернул ID задачи синхронизации');
 
+      const resultData = await new Promise<{ subtitle_content?: string; word_count?: number }>(
+        (resolve, reject) => {
+          const timer = window.setInterval(async () => {
+            try {
+              const stRes = await api.get<{
+                status: 'processing' | 'done' | 'error';
+                subtitle_content?: string;
+                word_count?: number;
+                error?: string;
+              }>(`/music-tracks/${trackId}/align-status`, { job_id: jobId });
+
+              const st = stRes.data?.status;
+              if (st === 'done') {
+                window.clearInterval(timer);
+                resolve(stRes.data || {});
+              } else if (st === 'error') {
+                window.clearInterval(timer);
+                reject(new Error(stRes.data?.error || 'Ошибка пословной синхронизации'));
+              }
+            } catch (err) {
+              window.clearInterval(timer);
+              reject(err);
+            }
+          }, 2000);
+        }
+      );
+
+      if (resultData.subtitle_content) {
+        setRawDraft(resultData.subtitle_content);
+        setLines(parseEnhancedLrc(resultData.subtitle_content));
+        setRawTextMode(false);
+      }
+      onUpdated();
+      alert(`Готово! Пословно синхронизировано слов: ${resultData.word_count || 0} (Enhanced LRC).`);
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : 'Ошибка пословной синхронизации');
+    } finally {
+      setAligning(false);
+    }
+  };
   const handleUploadMinus = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -216,6 +249,26 @@ export default function VoiceKaraokeEditor({
     }
   };
 
+  const [generatingMidi, setGeneratingMidi] = useState(false);
+
+  const handleGenerateMidiFromVocals = async () => {
+    if (!effectiveVocalsUrl) return;
+    setGeneratingMidi(true);
+    try {
+      const res = await api.post<{ note_count?: number }>(
+        `/music-tracks/${trackId}/midi/from-vocals`,
+        {}
+      );
+      onUpdated();
+      alert(`MIDI-эталон перегенерирован из а-капеллы! Извлечено нот: ${res.data?.note_count || 0}.`);
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : 'Ошибка генерации MIDI из а-капеллы');
+    } finally {
+      setGeneratingMidi(false);
+    }
+  };
+
+
   const handleUploadSubtitleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -228,7 +281,7 @@ export default function VoiceKaraokeEditor({
       );
       if (res.data?.subtitle_content !== undefined) {
         setRawDraft(res.data.subtitle_content);
-        setLines(parseToSyncLines(res.data.subtitle_content));
+        setLines(parseEnhancedLrc(res.data.subtitle_content));
       }
       onUpdated();
     } catch (err: unknown) {
@@ -237,8 +290,9 @@ export default function VoiceKaraokeEditor({
       setUploadingSub(false);
     }
   };
+
   const applyRawTextToLines = () => {
-    const parsed = parseToSyncLines(rawDraft);
+    const parsed = parseEnhancedLrc(rawDraft);
     setLines(parsed);
     setActiveCursor(0);
     setRawTextMode(false);
@@ -250,7 +304,9 @@ export default function VoiceKaraokeEditor({
     const rounded = Math.round(now * 100) / 100;
 
     setLines((prev) =>
-      prev.map((item, idx) => (idx === activeCursor ? { ...item, timeSec: rounded } : item))
+      prev.map((item, idx) =>
+        idx === activeCursor ? { ...item, timeSec: rounded, words: [] } : item
+      )
     );
     if (activeCursor < lines.length - 1) {
       setActiveCursor((c) => c + 1);
@@ -259,7 +315,7 @@ export default function VoiceKaraokeEditor({
 
   const handleClearLineTime = (idx: number) => {
     setLines((prev) =>
-      prev.map((item, i) => (i === idx ? { ...item, timeSec: null } : item))
+      prev.map((item, i) => (i === idx ? { ...item, timeSec: null, words: [] } : item))
     );
   };
 
@@ -271,9 +327,7 @@ export default function VoiceKaraokeEditor({
   };
 
   const handleSaveSynchronizedLyrics = async () => {
-    const lrcString = lines
-      .map((l) => (l.timeSec !== null ? `${formatLrcTag(l.timeSec)} ${l.text}` : l.text))
-      .join('\n');
+    const lrcString = serializeEnhancedLrc(lines);
 
     setSavingLrc(true);
     try {
@@ -289,7 +343,6 @@ export default function VoiceKaraokeEditor({
       setSavingLrc(false);
     }
   };
-
   let playingIdx = -1;
   for (let i = 0; i < lines.length; i++) {
     const t = lines[i].timeSec;
@@ -304,40 +357,41 @@ export default function VoiceKaraokeEditor({
         <h2 className="text-lg font-semibold">
           2.2. Минусовка, MIDI-эталон и караоке-суфлёр («Шоу Голос»)
         </h2>
-	{!isHost && canEdit && fullTrackPath && (
-        <div className="p-4 rounded-xl bg-purple-50 border border-purple-200 flex flex-wrap items-center justify-between gap-3">
-          <div className="space-y-0.5">
-            <div className="font-semibold text-sm text-purple-950">
-              🪄 ИИ-разделение MP3 на минусовку, а-капеллу и MIDI-эталон
-            </div>
-            <div className="text-xs text-purple-700">
-              {minusPath
-                ? 'Минусовка уже загружена (будет сохранена), ИИ извлечёт а-капеллу и создаст MIDI-эталон'
-                : 'ИИ создаст минусовку, сохранит а-капеллу и сгенерирует MIDI-эталон из вокала'}
-            </div>
-          </div>
-          <button
-            type="button"
-            disabled={separating}
-            onClick={handleAutoSeparate}
-            className="btn-primary btn-sm shrink-0"
-          >
-            {separating ? '⏳ Разделение (20–40 сек)...' : '🪄 Извлечь минус и MIDI из MP3'}
-          </button>
-        </div>
-      )}
 
-      {extractedVocalsUrl && (
-        <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 space-y-1.5">
-          <div className="text-xs font-semibold text-emerald-900">
-            🎙 Извлечённая а-капелла сохранена: {extractedVocalsUrl}
+        {!isHost && canEdit && fullTrackPath && (
+          <div className="mt-3 p-4 rounded-xl bg-purple-50 border border-purple-200 flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-0.5">
+              <div className="font-semibold text-sm text-purple-950">
+                🪄 ИИ-разделение MP3 на минусовку, а-капеллу и MIDI-эталон
+              </div>
+              <div className="text-xs text-purple-700">
+                {minusPath
+                  ? 'Минусовка уже загружена (будет сохранена), ИИ извлечёт а-капеллу и создаст MIDI-эталон'
+                  : 'ИИ создаст минусовку, сохранит а-капеллу и сгенерирует MIDI-эталон из вокала'}
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={separating}
+              onClick={handleAutoSeparate}
+              className="btn-primary btn-sm shrink-0"
+            >
+              {separating ? '⏳ Разделение (20–40 сек)...' : '🪄 Извлечь минус и MIDI из MP3'}
+            </button>
           </div>
-          <audio controls src={extractedVocalsUrl} className="w-full h-8" />
-        </div>
-      )}
+        )}
 
-        <p className="text-xs text-gray-500 mt-0.5">
-          Загрузите минусовку и расставьте таймкоды появления строк песни под музыку
+        {effectiveVocalsUrl && (
+          <div className="mt-3 p-3 rounded-lg bg-emerald-50 border border-emerald-200 space-y-1.5">
+            <div className="text-xs font-semibold text-emerald-900">
+              🎙 Извлечённая а-капелла сохранена: {effectiveVocalsUrl}
+            </div>
+            <audio controls src={effectiveVocalsUrl} className="w-full h-8" />
+          </div>
+        )}
+
+        <p className="text-xs text-gray-500 mt-2">
+          Загрузите минусовку и расставьте таймкоды появления строк или запустите пословную ИИ-синхронизацию
         </p>
       </div>
 
@@ -411,20 +465,33 @@ export default function VoiceKaraokeEditor({
             </div>
           )}
           {canEdit && (
-            <label className="btn-secondary btn-sm cursor-pointer inline-block">
-              {uploadingMidi ? 'Загрузка...' : midiFullPath ? 'Заменить MIDI' : '+ Загрузить MIDI'}
-              <input
-                type="file"
-                accept=".mid,.midi,.kar"
-                className="hidden"
-                disabled={uploadingMidi}
-                onChange={handleUploadMidi}
-              />
-            </label>
+            <div className="flex flex-wrap gap-2">
+              <label className="btn-secondary btn-sm cursor-pointer inline-block">
+                {uploadingMidi ? 'Загрузка...' : midiFullPath ? 'Заменить MIDI' : '+ Загрузить MIDI'}
+                <input
+                  type="file"
+                  accept=".mid,.midi,.kar"
+                  className="hidden"
+                  disabled={uploadingMidi}
+                  onChange={handleUploadMidi}
+                />
+              </label>
+              {effectiveVocalsUrl && (
+                <button
+                  type="button"
+                  disabled={generatingMidi}
+                  onClick={handleGenerateMidiFromVocals}
+                  className="btn-secondary btn-sm"
+                  title="Быстро создать MIDI за 5 секунд из уже извлечённой а-капеллы"
+                >
+                  {generatingMidi ? '⏳ Генерация MIDI...' : '🪄 Из а-капеллы'}
+                </button>
+              )}
+            </div>
           )}
+
         </div>
       </div>
-
       {/* Визуальный редактор субтитров */}
       <div className="border-t pt-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -439,6 +506,31 @@ export default function VoiceKaraokeEditor({
 
           {canEdit && (
             <div className="flex flex-wrap gap-2">
+              {(effectiveVocalsUrl || fullTrackPath) && (
+                <div className="inline-flex items-center gap-1.5">
+                  <select
+                    value={alignLang}
+                    onChange={(e) => setAlignLang(e.target.value as 'ru' | 'en')}
+                    disabled={aligning}
+                    className="select py-1.5 px-2 text-xs font-semibold w-auto"
+                    title="Язык вокала для распознавания и синхронизации"
+                  >
+                    <option value="ru">🇷🇺 RU</option>
+                    <option value="en">🇬🇧 EN</option>
+                  </select>
+                  <button
+                    type="button"
+                    disabled={aligning}
+                    onClick={handleAlignLyrics}
+                    className="btn-primary btn-sm"
+                  >
+                    {aligning
+                      ? '⏳ Синхронизация слов...'
+                      : '🎯 Синхронизировать слова по а-капелле'}
+                  </button>
+                </div>
+              )}
+
               <label className="btn-secondary btn-sm cursor-pointer">
                 {uploadingSub ? 'Загрузка...' : '📂 Импорт .lrc / .srt / .kar'}
                 <input
@@ -453,10 +545,7 @@ export default function VoiceKaraokeEditor({
                 type="button"
                 onClick={() => {
                   if (!rawTextMode) {
-                    const currentAsText = lines
-                      .map((l) => (l.timeSec !== null ? `${formatLrcTag(l.timeSec)} ${l.text}` : l.text))
-                      .join('\n');
-                    setRawDraft(currentAsText);
+                    setRawDraft(serializeEnhancedLrc(lines));
                   }
                   setRawTextMode(!rawTextMode);
                 }}
@@ -487,7 +576,7 @@ export default function VoiceKaraokeEditor({
               <div className="p-3 rounded-lg bg-slate-900 text-white space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs text-slate-300">
-                    1. Запустите плеер → 2. Нажимайте «Отметить строку» в момент начала каждой фразы
+                    1. Запустите плеер → 2. Нажимайте «Отметить строку» или запустите пословную ИИ-синхронизацию
                   </span>
                   <span className="font-mono text-sm text-amber-300 font-bold">
                     {formatLrcTag(currentPlaySec)}
@@ -527,7 +616,7 @@ export default function VoiceKaraokeEditor({
 
             {lines.length === 0 ? (
               <div className="text-xs text-gray-400 py-4 text-center border rounded-lg">
-                Текст песни пока пуст. Нажмите «✏️ Вставить / править текст» или импортируйте .lrc / .srt / .kar.
+                Текст песни пока пуст. Нажмите «✏️ Вставить / править текст» или запустите ИИ-синхронизацию.
               </div>
             ) : (
               <div className="max-h-80 overflow-y-auto border rounded-lg divide-y bg-white">
@@ -563,6 +652,11 @@ export default function VoiceKaraokeEditor({
                         >
                           {line.timeSec !== null ? formatLrcTag(line.timeSec) : '[--:--.--]'}
                         </button>
+                        {line.words.length > 0 && (
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold shrink-0">
+                            пословно ({line.words.length})
+                          </span>
+                        )}
                         <span className="truncate">{line.text}</span>
                       </div>
                       {canEdit && line.timeSec !== null && (

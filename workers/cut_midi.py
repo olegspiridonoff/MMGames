@@ -92,8 +92,9 @@ def extract_melodic_notes(track, collapse_chords: bool = True) -> List[Tuple[int
     for msg in track:
         current_tick += msg.time
         
-        if msg.channel == 9:  # Пропускаем ударные
+        if msg.is_meta or getattr(msg, 'channel', None) == 9:  # Пропускаем мета-сообщения и ударные
             continue
+
         
         if msg.type == 'note_on' and msg.velocity > 0:
             if current_tick not in events_by_tick:

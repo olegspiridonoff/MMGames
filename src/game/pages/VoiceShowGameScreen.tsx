@@ -14,6 +14,7 @@ import {
   VoiceGamePhase,
   WebRtcIceCandidatePayload,
 } from '../../shared/types/voice';
+import { parseEnhancedLrc } from '../../shared/utils/lrcParser';
 
 interface PublicVoicePayload {
   game_session: {
@@ -25,56 +26,7 @@ interface PublicVoicePayload {
   voice_session: VoiceSession & { jury_pin?: string };
 }
 
-interface LyricLine {
-  timeSec: number | null;
-  text: string;
-}
 
-function parseLyrics(raw: string | null | undefined): LyricLine[] {
-  if (!raw) return [];
-  const normalized = raw.replace(/\r\n/g, '\n').trim();
-
-  // Проверка на формат SRT (наличие стрелки -->)
-  if (normalized.includes('-->')) {
-    const blocks = normalized.split(/\n\s*\n/);
-    const result: LyricLine[] = [];
-    for (const block of blocks) {
-      const lines = block.split('\n').map((l) => l.trim()).filter(Boolean);
-      const timeLineIdx = lines.findIndex((l) => l.includes('-->'));
-      if (timeLineIdx !== -1) {
-        const m = lines[timeLineIdx].match(/(\d{1,2}):(\d{2}):(\d{2})[.,](\d{1,3})/);
-        if (m) {
-          const timeSec =
-            parseInt(m[1], 10) * 3600 +
-            parseInt(m[2], 10) * 60 +
-            parseInt(m[3], 10) +
-            parseInt(m[4].padEnd(3, '0').slice(0, 3), 10) / 1000;
-          const text = lines.slice(timeLineIdx + 1).join(' ').replace(/<[^>]+>/g, '').trim();
-          if (text) result.push({ timeSec, text });
-        }
-      }
-    }
-    if (result.length > 0) return result;
-  }
-
-  // Стандартный LRC [mm:ss.xx] или обычный построчный текст
-  return normalized
-    .split('\n')
-    .map((line) => {
-      const m = line.match(/^\[(\d{1,2}):(\d{2})(?:[.,](\d{1,3}))?\]\s*(.*)$/);
-      if (m) {
-        const min = parseInt(m[1], 10);
-        const sec = parseInt(m[2], 10);
-        const msStr = (m[3] || '0').padEnd(3, '0').slice(0, 3);
-        return {
-          timeSec: min * 60 + sec + parseInt(msStr, 10) / 1000,
-          text: m[4].trim(),
-        };
-      }
-      return { timeSec: null, text: line.trim() };
-    })
-    .filter((l) => l.text.length > 0);
-}
 
 
 export default function VoiceShowGameScreen() {
@@ -598,8 +550,9 @@ export default function VoiceShowGameScreen() {
   }, [currentPerf, backingMode]);
 
   const lyricsLines = useMemo(() => {
-    return parseLyrics(currentPerf?.lyrics_text || currentPerf?.subtitle_content || '');
+    return parseEnhancedLrc(currentPerf?.lyrics_text || currentPerf?.subtitle_content || '');
   }, [currentPerf]);
+
 
   const activeLineIndex = useMemo(() => {
     let idx = -1;
@@ -827,6 +780,9 @@ export default function VoiceShowGameScreen() {
                       const isCur = idx === activeLineIndex;
                       const isNext = idx === activeLineIndex + 1;
                       const isPast = activeLineIndex >= 0 && idx < activeLineIndex;
+                      const nextLineTime =
+                        idx + 1 < lyricsLines.length ? lyricsLines[idx + 1].timeSec : null;
+
                       return (
                         <p
                           key={idx}
@@ -835,7 +791,7 @@ export default function VoiceShowGameScreen() {
                           }}
                           className={`transition-all duration-300 ease-out transform ${
                             isCur
-                              ? 'text-4xl md:text-5xl font-black text-amber-300 scale-105 translate-y-0 drop-shadow-[0_0_20px_rgba(251,191,36,0.45)]'
+                              ? 'text-4xl md:text-5xl font-black scale-105 translate-y-0 drop-shadow-[0_0_20px_rgba(251,191,36,0.45)]'
                               : isNext
                                 ? 'text-2xl md:text-3xl text-white font-bold translate-y-0 opacity-95'
                                 : isPast
@@ -843,10 +799,41 @@ export default function VoiceShowGameScreen() {
                                   : 'text-2xl text-white/60 font-medium translate-y-1'
                           }`}
                         >
-                          {line.text}
+                          {isCur && line.words.length > 0 ? (
+                            <span className="inline-flex flex-wrap justify-center gap-x-3 gap-y-1">
+                              {line.words.map((w, wIdx) => {
+                                const nextWordTime =
+                                  wIdx + 1 < line.words.length
+                                    ? line.words[wIdx + 1].timeSec
+                                    : nextLineTime ?? w.timeSec + 1.5;
+                                const isSung = currentSec >= nextWordTime;
+                                const isNow =
+                                  currentSec >= w.timeSec && currentSec < nextWordTime;
+                                return (
+                                  <span
+                                    key={wIdx}
+                                    className={`transition-colors duration-100 ${
+                                      isNow
+                                        ? 'text-amber-300 underline decoration-amber-400 decoration-4 underline-offset-8 scale-105'
+                                        : isSung
+                                          ? 'text-amber-300'
+                                          : 'text-white/45'
+                                    }`}
+                                  >
+                                    {w.text}
+                                  </span>
+                                );
+                              })}
+                            </span>
+                          ) : (
+                            <span className={isCur ? 'text-amber-300' : undefined}>
+                              {line.text}
+                            </span>
+                          )}
                         </p>
                       );
                     })}
+
                   </div>
                 )}
               </div>

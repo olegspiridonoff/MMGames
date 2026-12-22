@@ -1,0 +1,111 @@
+export interface LrcWord {
+  timeSec: number;
+  text: string;
+}
+
+export interface LrcLine {
+  timeSec: number | null;
+  text: string;
+  words: LrcWord[];
+}
+
+function parseTagTime(minStr: string, secStr: string, fracStr?: string): number {
+  const min = parseInt(minStr, 10);
+  const sec = parseInt(secStr, 10);
+  const msStr = (fracStr || '0').padEnd(3, '0').slice(0, 3);
+  return min * 60 + sec + parseInt(msStr, 10) / 1000;
+}
+
+export function parseEnhancedLrc(raw: string | null | undefined): LrcLine[] {
+  if (!raw) return [];
+  const normalized = raw.replace(/\r\n/g, '\n').trim();
+  if (!normalized) return [];
+
+  // Поддержка SRT (00:00:01,000 --> 00:00:04,000)
+  if (normalized.includes('-->')) {
+    const blocks = normalized.split(/\n\s*\n/);
+    const result: LrcLine[] = [];
+    for (const block of blocks) {
+      const lines = block.split('\n').map((l) => l.trim()).filter(Boolean);
+      const tIdx = lines.findIndex((l) => l.includes('-->'));
+      if (tIdx !== -1) {
+        const m = lines[tIdx].match(/(\d{1,2}):(\d{2}):(\d{2})[.,](\d{1,3})/);
+        if (m) {
+          const timeSec =
+            parseInt(m[1], 10) * 3600 +
+            parseInt(m[2], 10) * 60 +
+            parseInt(m[3], 10) +
+            parseInt(m[4].padEnd(3, '0').slice(0, 3), 10) / 1000;
+          const text = lines.slice(tIdx + 1).join(' ').replace(/<[^>]+>/g, '').trim();
+          if (text) result.push({ timeSec, text, words: [] });
+        }
+      }
+    }
+    if (result.length > 0) return result;
+  }
+
+  return normalized
+    .split('\n')
+    .map((line): LrcLine | null => {
+      const lineMatch = line.match(/^\[(\d{1,3}):(\d{2})(?:[.,](\d{1,3}))?\]\s*(.*)$/);
+      const timeSec = lineMatch ? parseTagTime(lineMatch[1], lineMatch[2], lineMatch[3]) : null;
+      const body = lineMatch ? lineMatch[4].trim() : line.trim();
+      if (!body) return null;
+
+      // Проверяем пословные теги <mm:ss.xx>Слово
+      const wordRegex = /<(\d{1,3}):(\d{2})(?:[.,](\d{1,3}))?>\s*([^<]+)/g;
+      const words: LrcWord[] = [];
+      let wMatch: RegExpExecArray | null;
+      while ((wMatch = wordRegex.exec(body)) !== null) {
+        const wText = wMatch[4].trim();
+        if (wText) {
+          words.push({
+            timeSec: parseTagTime(wMatch[1], wMatch[2], wMatch[3]),
+            text: wText,
+          });
+        }
+      }
+
+      const plainText =
+        words.length > 0
+          ? words.map((w) => w.text).join(' ')
+          : body.replace(/<\d{1,3}:\d{2}(?:[.,]\d{1,3})?>/g, '').trim();
+
+      return {
+        timeSec: timeSec ?? (words[0]?.timeSec ?? null),
+        text: plainText,
+        words,
+      };
+    })
+    .filter((item): item is LrcLine => item !== null && item.text.length > 0);
+}
+
+export function formatLrcTag(sec: number): string {
+  const safe = Math.max(0, sec);
+  const mins = Math.floor(safe / 60);
+  const secs = Math.floor(safe % 60);
+  const hundredths = Math.floor((safe - Math.floor(safe)) * 100);
+  return `[${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${String(hundredths).padStart(2, '0')}]`;
+}
+
+export function formatWordTag(sec: number): string {
+  const safe = Math.max(0, sec);
+  const mins = Math.floor(safe / 60);
+  const secs = Math.floor(safe % 60);
+  const hundredths = Math.floor((safe - Math.floor(safe)) * 100);
+  return `<${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${String(hundredths).padStart(2, '0')}>`;
+}
+
+export function serializeEnhancedLrc(lines: LrcLine[]): string {
+  return lines
+    .map((l) => {
+      if (l.words && l.words.length > 0 && l.timeSec !== null) {
+        const wordsPart = l.words.map((w) => `${formatWordTag(w.timeSec)}${w.text}`).join(' ');
+        return `${formatLrcTag(l.timeSec)} ${wordsPart}`;
+      }
+      return l.timeSec !== null ? `${formatLrcTag(l.timeSec)} ${l.text}` : l.text;
+    })
+    .join('\n');
+}
+
+

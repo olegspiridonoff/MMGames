@@ -9,6 +9,7 @@ import {
   VoiceGameState,
   WebRtcIceCandidatePayload,
 } from '../../shared/types/voice';
+import { parseEnhancedLrc } from '../../shared/utils/lrcParser';
 
 interface PublicVoicePayload {
   game_session: {
@@ -19,59 +20,8 @@ interface PublicVoicePayload {
   voice_session: VoiceSession;
 }
 
-interface LyricLine {
-  timeSec: number | null;
-  text: string;
-}
-
-function parseLyrics(raw: string | null | undefined): LyricLine[] {
-  if (!raw) return [];
-  const normalized = raw.replace(/\r\n/g, '\n').trim();
-
-  // Проверка на формат SRT (наличие стрелки -->)
-  if (normalized.includes('-->')) {
-    const blocks = normalized.split(/\n\s*\n/);
-    const result: LyricLine[] = [];
-    for (const block of blocks) {
-      const lines = block.split('\n').map((l) => l.trim()).filter(Boolean);
-      const timeLineIdx = lines.findIndex((l) => l.includes('-->'));
-      if (timeLineIdx !== -1) {
-        const m = lines[timeLineIdx].match(/(\d{1,2}):(\d{2}):(\d{2})[.,](\d{1,3})/);
-        if (m) {
-          const timeSec =
-            parseInt(m[1], 10) * 3600 +
-            parseInt(m[2], 10) * 60 +
-            parseInt(m[3], 10) +
-            parseInt(m[4].padEnd(3, '0').slice(0, 3), 10) / 1000;
-          const text = lines.slice(timeLineIdx + 1).join(' ').replace(/<[^>]+>/g, '').trim();
-          if (text) result.push({ timeSec, text });
-        }
-      }
-    }
-    if (result.length > 0) return result;
-  }
-
-  // Стандартный LRC [mm:ss.xx] или обычный построчный текст
-  return normalized
-    .split('\n')
-    .map((line) => {
-      const m = line.match(/^\[(\d{1,2}):(\d{2})(?:[.,](\d{1,3}))?\]\s*(.*)$/);
-      if (m) {
-        const min = parseInt(m[1], 10);
-        const sec = parseInt(m[2], 10);
-        const msStr = (m[3] || '0').padEnd(3, '0').slice(0, 3);
-        return {
-          timeSec: min * 60 + sec + parseInt(msStr, 10) / 1000,
-          text: m[4].trim(),
-        };
-      }
-      return { timeSec: null, text: line.trim() };
-    })
-    .filter((l) => l.text.length > 0);
-}
-
-
 export default function VoiceMicMobilePage() {
+
   const { sessionKey = '' } = useParams<{ sessionKey: string }>();
 
   const [data, setData] = useState<PublicVoicePayload | null>(null);
@@ -157,7 +107,8 @@ export default function VoiceMicMobilePage() {
     const tick = window.setInterval(() => {
       const elapsed = (Date.now() - (st.playback_started_at || Date.now())) / 1000;
       setCurrentPlaySec(Math.max(0, (st.playback_position_sec || 0) + elapsed));
-    }, 200);
+    }, 80);
+
     return () => window.clearInterval(tick);
   }, [data?.game_session.state]);
 
@@ -380,8 +331,9 @@ export default function VoiceMicMobilePage() {
 
   const lyricsLines = useMemo(() => {
     const raw = currentPerf?.lyrics_text || currentPerf?.subtitle_content || '';
-    return parseLyrics(raw);
+    return parseEnhancedLrc(raw);
   }, [currentPerf]);
+
 
   const activeLineIndex = useMemo(() => {
     let idx = -1;
@@ -509,7 +461,7 @@ export default function VoiceMicMobilePage() {
       </div>
 
       {/* Суфлёр с текстом песни */}
-      <main className="flex-1 p-4 overflow-y-auto">
+      <main ref={teleprompterRef} className="flex-1 p-4 overflow-y-auto">
         {currentPerf?.track && (
           <div className="text-center mb-4">
             <div className="text-xs uppercase tracking-wider text-purple-300">Сейчас поём</div>
@@ -524,28 +476,65 @@ export default function VoiceMicMobilePage() {
             Текст песни для этой композиции не загружен — пойте по памяти или смотрите на экран!
           </div>
         ) : (
-          <div className="max-w-md mx-auto space-y-3 py-4 text-center">
+          <div className="max-w-md mx-auto space-y-3 py-4 pb-28 text-center">
             {lyricsLines.map((line, idx) => {
               const isCurrent = idx === activeLineIndex;
               const isPast = activeLineIndex >= 0 && idx < activeLineIndex;
+              const nextLineTime =
+                idx + 1 < lyricsLines.length ? lyricsLines[idx + 1].timeSec : null;
+
               return (
                 <p
                   key={idx}
+                  ref={(el) => {
+                    lineRefs.current[idx] = el;
+                  }}
                   className={`transition-all duration-200 leading-relaxed ${
                     isCurrent
-                      ? 'text-2xl font-extrabold text-amber-300 scale-105'
+                      ? 'text-2xl font-extrabold scale-105'
                       : isPast
                         ? 'text-base text-gray-500'
                         : 'text-lg text-white/85 font-medium'
                   }`}
                 >
-                  {line.text}
+                  {isCurrent && line.words.length > 0 ? (
+                    <span className="inline-flex flex-wrap justify-center gap-x-2">
+                      {line.words.map((w, wIdx) => {
+                        const nextWordTime =
+                          wIdx + 1 < line.words.length
+                            ? line.words[wIdx + 1].timeSec
+                            : nextLineTime ?? w.timeSec + 1.5;
+                        const isSung = currentPlaySec >= nextWordTime;
+                        const isNow =
+                          currentPlaySec >= w.timeSec && currentPlaySec < nextWordTime;
+                        return (
+                          <span
+                            key={wIdx}
+                            className={`transition-colors duration-75 ${
+                              isNow
+                                ? 'text-amber-300 underline decoration-amber-400 decoration-2 underline-offset-4'
+                                : isSung
+                                  ? 'text-amber-300'
+                                  : 'text-white/45'
+                            }`}
+                          >
+                            {w.text}
+                          </span>
+                        );
+                      })}
+                    </span>
+                  ) : (
+                    <span className={isCurrent ? 'text-amber-300' : undefined}>
+                      {line.text}
+                    </span>
+                  )}
                 </p>
               );
             })}
           </div>
         )}
       </main>
+
     </div>
   );
 }

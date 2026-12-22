@@ -1,18 +1,11 @@
 <?php
 /**
- * Фоновый CLI-скрипт разделения трека на минусовку и а-капеллу + генерация MIDI.
+ * Фоновый CLI-скрипт разделения трека на минусовку и а-капеллу (.mp3) + генерация MIDI.
  * Запуск: php workers/run_separate.php <track_id> <job_id>
  */
 
 declare(strict_types=1);
 @set_time_limit(0);
-
-$uploadDir = rtrim((string) (getenv('UPLOAD_PATH') ?: sys_get_temp_dir()), '\\/');
-$logFile = $uploadDir . DIRECTORY_SEPARATOR . 'separate_vocal.log';
-
-$log = static function (string $msg) use ($logFile): void {
-    @file_put_contents($logFile, '[' . date('Y-m-d H:i:s') . '] ' . $msg . PHP_EOL, FILE_APPEND);
-};
 
 $trackId = (int) ($argv[1] ?? 0);
 $jobId = preg_replace('/[^a-zA-Z0-9_]/', '', (string) ($argv[2] ?? ''));
@@ -39,10 +32,14 @@ if (file_exists($envFile)) {
         putenv("{$k}={$v}");
         $_ENV[$k] = $v;
     }
+}
+
 $uploadDir = rtrim((string) (getenv('UPLOAD_PATH') ?: sys_get_temp_dir()), '\\/');
 $logFile = $uploadDir . DIRECTORY_SEPARATOR . 'separate_vocal.log';
 
-}
+$log = static function (string $msg) use ($logFile): void {
+    @file_put_contents($logFile, '[' . date('Y-m-d H:i:s') . '] ' . $msg . PHP_EOL, FILE_APPEND);
+};
 
 $apiDir = is_dir($projectRoot . '/dist/api') ? $projectRoot . '/dist/api' : $projectRoot . '/public/api';
 if (!defined('PROJECT_ROOT')) {
@@ -57,8 +54,7 @@ require_once $apiDir . '/src/Core/Database.php';
 require_once $apiDir . '/src/Core/FileUploader.php';
 require_once $apiDir . '/src/Core/WorkerRunner.php';
 
-$uploadBase = rtrim((string) getenv('UPLOAD_PATH'), '\\/');
-$jobFile = $uploadBase . DIRECTORY_SEPARATOR . 'music' . DIRECTORY_SEPARATOR . 'job_sep_' . $jobId . '.json';
+$jobFile = $uploadDir . DIRECTORY_SEPARATOR . 'music' . DIRECTORY_SEPARATOR . 'job_sep_' . $jobId . '.json';
 
 $writeJob = static function (array $payload) use ($jobFile): void {
     @file_put_contents($jobFile, json_encode($payload, JSON_UNESCAPED_UNICODE));
@@ -79,8 +75,11 @@ try {
         throw new \RuntimeException('Исходный MP3-файл не найден на диске');
     }
 
-    $musicDir = $uploadBase . DIRECTORY_SEPARATOR . 'music';
-    $midiFullDir = $uploadBase . DIRECTORY_SEPARATOR . 'midi' . DIRECTORY_SEPARATOR . 'full';
+    $minusBitrate = (string) ($db->fetchColumn("SELECT setting_value FROM settings WHERE setting_key = 'mp3_minus_bitrate'") ?: '192k');
+    $vocalsBitrate = (string) ($db->fetchColumn("SELECT setting_value FROM settings WHERE setting_key = 'mp3_vocals_bitrate'") ?: '128k');
+
+    $musicDir = $uploadDir . DIRECTORY_SEPARATOR . 'music';
+    $midiFullDir = $uploadDir . DIRECTORY_SEPARATOR . 'midi' . DIRECTORY_SEPARATOR . 'full';
     if (!is_dir($midiFullDir)) {
         mkdir($midiFullDir, 0755, true);
     }
@@ -90,34 +89,36 @@ try {
     $midiOutPath = $midiFullDir . DIRECTORY_SEPARATOR . $midiFilename;
 
     $runner = new \App\Core\WorkerRunner();
-	$log("Calling separateAndMidi on {$inputPath}");
-    $sepData = $runner->separateAndMidi($inputPath, $musicDir, $midiOutPath, $prefix);
+    $log("Calling separateAndMidi on {$inputPath} (minus={$minusBitrate}, vocals={$vocalsBitrate})");
+    $sepData = $runner->separateAndMidi($inputPath, $musicDir, $midiOutPath, $prefix, $minusBitrate, $vocalsBitrate);
 
     $minusUrl = '/uploads/music/' . $sepData['minus_file'];
     $vocalsUrl = '/uploads/music/' . $sepData['vocals_file'];
     $midiUrl = '/uploads/midi/full/' . $midiFilename;
 
-    // Если минусовка ещё не была загружена вручную — ставим извлечённую минусовку
+    if (!empty($track['vocals_path'])) {
+        $uploader->delete($track['vocals_path']);
+    }
+    if (!empty($track['midi_full_path'])) {
+        $uploader->delete($track['midi_full_path']);
+    }
+
     $useNewMinus = empty($track['minus_path']);
     if ($useNewMinus) {
         $db->execute(
-            'UPDATE music_tracks SET minus_path = :minus, midi_full_path = :midi, has_voice_show = 1, has_melody_midi = 1 WHERE id = :id',
-            [':minus' => $minusUrl, ':midi' => $midiUrl, ':id' => $trackId]
+            'UPDATE music_tracks SET minus_path = :minus, vocals_path = :vocals, midi_full_path = :midi, has_voice_show = 1, has_melody_midi = 1 WHERE id = :id',
+            [':minus' => $minusUrl, ':vocals' => $vocalsUrl, ':midi' => $midiUrl, ':id' => $trackId]
         );
     } else {
-        // Удаляем дубликат минусовки, если у трека уже есть ручная минусовка, либо оставляем в папке
-        if (!empty($track['midi_full_path'])) {
-            $uploader->delete($track['midi_full_path']);
-        }
+        $uploader->delete($minusUrl);
         $db->execute(
-            'UPDATE music_tracks SET midi_full_path = :midi, has_voice_show = 1, has_melody_midi = 1 WHERE id = :id',
-            [':midi' => $midiUrl, ':id' => $trackId]
+            'UPDATE music_tracks SET vocals_path = :vocals, midi_full_path = :midi, has_voice_show = 1, has_melody_midi = 1 WHERE id = :id',
+            [':vocals' => $vocalsUrl, ':midi' => $midiUrl, ':id' => $trackId]
         );
     }
 
-    // Нарезаем полученный MIDI для режима «Угадай мелодию»
     $db->execute('DELETE FROM music_track_midi_cuts WHERE music_track_id = :id', [':id' => $trackId]);
-    $cutsDir = $uploadBase . DIRECTORY_SEPARATOR . 'midi' . DIRECTORY_SEPARATOR . 'cuts';
+    $cutsDir = $uploadDir . DIRECTORY_SEPARATOR . 'midi' . DIRECTORY_SEPARATOR . 'cuts';
     try {
         $cutResult = $runner->cutMidi($midiOutPath, $cutsDir);
         foreach ($cutResult['cuts'] as $cut) {
@@ -135,12 +136,12 @@ try {
     }
 
     $writeJob([
-        'status'      => 'done',
-        'minus_url'   => $useNewMinus ? $minusUrl : $track['minus_path'],
-        'vocals_url'  => $vocalsUrl,
-        'midi_url'    => $midiUrl,
-        'note_count'  => $sepData['note_count'] ?? 0,
-        'kept_minus'  => !$useNewMinus,
+        'status'     => 'done',
+        'minus_url'  => $useNewMinus ? $minusUrl : $track['minus_path'],
+        'vocals_url' => $vocalsUrl,
+        'midi_url'   => $midiUrl,
+        'note_count' => $sepData['note_count'] ?? 0,
+        'kept_minus' => !$useNewMinus,
     ]);
     $log("Separation finished OK for track_id={$trackId}, notes=" . ($sepData['note_count'] ?? 0));
 } catch (\Throwable $e) {
@@ -151,3 +152,4 @@ try {
     ]);
     exit(1);
 }
+

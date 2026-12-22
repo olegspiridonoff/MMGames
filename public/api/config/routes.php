@@ -126,9 +126,12 @@ $router->group('/api/v1', function (Router $router) {
     $router->post('/music-tracks/{id}/upload/minus', [MusicTracksController::class, 'uploadMinus']);
     $router->post('/music-tracks/{id}/upload/subtitles', [MusicTracksController::class, 'uploadSubtitles']);
     $router->post('/music-tracks/{id}/midi/recut', [MusicTracksController::class, 'recutMidi']);
+	$router->post('/music-tracks/{id}/midi/from-vocals', [MusicTracksController::class, 'generateMidiFromVocals']);
     $router->post('/music-tracks/{id}/publish', [MusicTracksController::class, 'publish']);
 	$router->post('/music-tracks/{id}/separate-vocal', [MusicTracksController::class, 'separateVocal']);
     $router->get('/music-tracks/{id}/separate-status', [MusicTracksController::class, 'separateStatus']);
+    $router->post('/music-tracks/{id}/align-lyrics', [MusicTracksController::class, 'alignLyrics']);
+    $router->get('/music-tracks/{id}/align-status', [MusicTracksController::class, 'alignStatus']);
 
     // ---------- Фильмы ----------
     $router->get('/movies', [MoviesController::class, 'index']);

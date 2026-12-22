@@ -88,4 +88,6 @@ workers/README.md
 workers/cut_midi.py
 workers/requirements.txt
 workers/run_score_vocal.php
+workers/run_separate.php
 workers/score_vocal.py
+workers/separate_and_midi.py
