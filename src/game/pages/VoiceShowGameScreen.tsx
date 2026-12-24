@@ -26,9 +26,6 @@ interface PublicVoicePayload {
   voice_session: VoiceSession & { jury_pin?: string };
 }
 
-
-
-
 export default function VoiceShowGameScreen() {
   const { sessionKey = '' } = useParams<{ sessionKey: string }>();
 
@@ -37,7 +34,6 @@ export default function VoiceShowGameScreen() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Локальное состояние управления
   const [phase, setPhase] = useState<VoiceGamePhase>('lobby');
   const [currentPerfId, setCurrentPerfId] = useState<number | null>(null);
   const [backingMode, setBackingMode] = useState<'minus' | 'full' | 'video'>('minus');
@@ -50,7 +46,6 @@ export default function VoiceShowGameScreen() {
   const [isRecordingVocal, setIsRecordingVocal] = useState(false);
   const [uploadingWav, setUploadingWav] = useState(false);
 
-  // Рефы медиа, WebRTC и записи WAV
   const backingAudioRef = useRef<HTMLAudioElement | null>(null);
   const backingVideoRef = useRef<HTMLVideoElement | null>(null);
   const liveMicAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -68,7 +63,6 @@ export default function VoiceShowGameScreen() {
   const recChunksRef = useRef<Float32Array[]>([]);
   const recSampleRateRef = useRef<number>(48000);
   const meterRafRef = useRef<number | null>(null);
-
 
   const fetchGameData = useCallback(async () => {
     if (!sessionKey) return;
@@ -95,8 +89,6 @@ export default function VoiceShowGameScreen() {
             : payload.voice_session.config?.backing_mode || 'minus');
         setBackingMode(defaultMode);
 
-
-        // Подгружаем PIN-код для отображения ведущему на экране
         api
           .get<VoiceSession>(`/voice-sessions/${payload.voice_session.id}`)
           .then((adm) => {
@@ -130,13 +122,6 @@ export default function VoiceShowGameScreen() {
     window.addEventListener('pointerdown', unlockAudio);
     return () => window.removeEventListener('pointerdown', unlockAudio);
   }, []);
-
-  
-
-  // Подключаем входящий поток (WebRTC или локальный микрофон) в единый AudioContext:
-  // 1) Сразу в колонки (через GainNode) с минимальной задержкой;
-  // 2) В анализатор уровня;
-  // 3) В буфер записи WAV, когда активна запись.
   const attachVocalStreamToAudioGraph = useCallback(
     (stream: MediaStream, routeToSpeakers: boolean) => {
       if (meterRafRef.current !== null) {
@@ -204,9 +189,6 @@ export default function VoiceShowGameScreen() {
     []
   );
 
-
-
-  // Обработка входящего WebRTC Offer от смартфона-микрофона
   useEffect(() => {
     const signal = data?.game_session.state?.mic_signal;
     if (!signal || !signal.offer || !signal.connection_id) return;
@@ -221,7 +203,6 @@ export default function VoiceShowGameScreen() {
       return;
     }
 
-    // Новый звонок (Offer) от смартфона
     if (handledOfferConnIdRef.current !== signal.connection_id) {
       handledOfferConnIdRef.current = signal.connection_id;
       appliedMicCandidatesRef.current = 0;
@@ -233,13 +214,11 @@ export default function VoiceShowGameScreen() {
 
       const pc = new RTCPeerConnection({
         iceServers: [
-			{ urls: "stun:stun.l.google.com:19302" },
-			{ urls: "stun:stun1.l.google.com:19302" }
-		],
+          { urls: 'stun:https://google.com' },
+          { urls: 'stun:https://google.com' },
+        ],
       });
       pcRef.current = pc;
-
-
 
       pc.ontrack = (ev) => {
         const receiver = ev.receiver as RTCRtpReceiver & {
@@ -260,7 +239,6 @@ export default function VoiceShowGameScreen() {
         setMicConnected(true);
         attachVocalStreamToAudioGraph(remoteStream, true);
       };
-
 
       pc.onicecandidate = (ev) => {
         if (ev.candidate) {
@@ -308,7 +286,6 @@ export default function VoiceShowGameScreen() {
         .catch(() => {});
     }
 
-    // Применяем ICE-кандидатов смартфона
     const pc = pcRef.current;
     const micCandidates = signal.mic_candidates || [];
     if (pc && pc.remoteDescription && micCandidates.length > appliedMicCandidatesRef.current) {
@@ -318,15 +295,12 @@ export default function VoiceShowGameScreen() {
       appliedMicCandidatesRef.current = micCandidates.length;
     }
   }, [data?.game_session.state?.mic_signal, sessionKey, attachVocalStreamToAudioGraph]);
-
-
   useEffect(() => {
     micVolumeRef.current = micVolume;
     if (liveGainNodeRef.current) {
       liveGainNodeRef.current.gain.value = micVolume;
     }
   }, [micVolume]);
-
 
   const enableLocalPcMic = async () => {
     try {
@@ -337,7 +311,6 @@ export default function VoiceShowGameScreen() {
       activeVocalStreamRef.current = stream;
       setMicConnected(true);
       setMicLabel('Микрофон ПК');
-      // Для локального микрофона ПК routeToSpeakers = false, чтобы не было акустической завязки
       attachVocalStreamToAudioGraph(stream, false);
     } catch {
       alert('Не удалось получить доступ к локальному микрофону ПК');
@@ -366,7 +339,6 @@ export default function VoiceShowGameScreen() {
     const totalLen = chunks.reduce((acc, c) => acc + c.length, 0);
     if (totalLen < srcRate * 1.5) return;
 
-    // Склеиваем и понижаем частоту до 22050 Гц (в 2 раза меньше размер WAV и быстрее для librosa)
     const targetRate = 22050;
     const ratio = srcRate / targetRate;
     const outLen = Math.floor(totalLen / ratio);
@@ -410,7 +382,6 @@ export default function VoiceShowGameScreen() {
     }
   };
 
-
   const syncStateToServer = useCallback(
     async (
       nextPhase: VoiceGamePhase,
@@ -435,7 +406,6 @@ export default function VoiceShowGameScreen() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ state: nextState }),
       }).catch(() => {});
-
     },
     [sessionKey, data?.game_session.state?.mic_signal]
   );
@@ -507,6 +477,7 @@ export default function VoiceShowGameScreen() {
     () => performances.find((p) => p.id === currentPerfId) || performances[0] || null,
     [performances, currentPerfId]
   );
+
   useEffect(() => {
     if (!currentPerf?.track || isPlaying) return;
     if (currentPerf.track.video_clip_path) {
@@ -517,6 +488,7 @@ export default function VoiceShowGameScreen() {
       setBackingMode('full');
     }
   }, [currentPerf?.id, currentPerf?.track?.video_clip_path, isPlaying]);
+
   useEffect(() => {
     if (!isPlaying) return;
 
@@ -541,6 +513,20 @@ export default function VoiceShowGameScreen() {
     }
   }, [isPlaying, backingMode, currentPerf?.id]);
 
+  // Плавное 60 FPS обновление currentSec для караоке-заливки слов
+  useEffect(() => {
+    if (!isPlaying) return;
+    let rafId = 0;
+    const tick = () => {
+      const media = backingMode === 'video' ? backingVideoRef.current : backingAudioRef.current;
+      if (media && !media.paused) {
+        setCurrentSec(media.currentTime);
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [isPlaying, backingMode]);
   const backingSrc = useMemo(() => {
     const t = currentPerf?.track;
     if (!t) return null;
@@ -552,7 +538,6 @@ export default function VoiceShowGameScreen() {
   const lyricsLines = useMemo(() => {
     return parseEnhancedLrc(currentPerf?.lyrics_text || currentPerf?.subtitle_content || '');
   }, [currentPerf]);
-
 
   const activeLineIndex = useMemo(() => {
     let idx = -1;
@@ -585,7 +570,6 @@ export default function VoiceShowGameScreen() {
       });
     }
   }, [activeLineIndex, phase, currentPerfId]);
-
 
   const leaderboard = useMemo(() => {
     return [...performances].sort((a, b) => Number(b.total_score) - Number(a.total_score));
@@ -680,7 +664,6 @@ export default function VoiceShowGameScreen() {
           </div>
         </div>
       </header>
-
       {/* Центральная сцена проектора */}
       <main className="flex-1 overflow-y-auto p-6 flex flex-col items-center justify-center">
         {phase === 'lobby' && (
@@ -791,7 +774,7 @@ export default function VoiceShowGameScreen() {
                           }}
                           className={`transition-all duration-300 ease-out transform ${
                             isCur
-                              ? 'text-4xl md:text-5xl font-black scale-105 translate-y-0 drop-shadow-[0_0_20px_rgba(251,191,36,0.45)]'
+                              ? 'text-4xl md:text-5xl font-black scale-105 translate-y-0 drop-shadow-[0_0_20px_rgba(251,191,36,0.35)]'
                               : isNext
                                 ? 'text-2xl md:text-3xl text-white font-bold translate-y-0 opacity-95'
                                 : isPast
@@ -805,19 +788,29 @@ export default function VoiceShowGameScreen() {
                                 const nextWordTime =
                                   wIdx + 1 < line.words.length
                                     ? line.words[wIdx + 1].timeSec
-                                    : nextLineTime ?? w.timeSec + 1.5;
-                                const isSung = currentSec >= nextWordTime;
-                                const isNow =
-                                  currentSec >= w.timeSec && currentSec < nextWordTime;
+                                    : (line.endSec ?? nextLineTime ?? w.timeSec + 1.5);
+                                const wordEnd = Math.max(w.timeSec + 0.05, nextWordTime);
+
+                                let fillPct = 0;
+                                if (currentSec >= wordEnd) {
+                                  fillPct = 100;
+                                } else if (currentSec > w.timeSec) {
+                                  fillPct = ((currentSec - w.timeSec) / (wordEnd - w.timeSec)) * 100;
+                                }
+
+                                const isNow = currentSec >= w.timeSec && currentSec < wordEnd;
+
                                 return (
                                   <span
                                     key={wIdx}
-                                    className={`transition-colors duration-100 ${
-                                      isNow
-                                        ? 'text-amber-300 underline decoration-amber-400 decoration-4 underline-offset-8 scale-105'
-                                        : isSung
-                                          ? 'text-amber-300'
-                                          : 'text-white/45'
+                                    style={{
+                                      backgroundImage: `linear-gradient(90deg, #fcd34d ${fillPct}%, rgba(255, 255, 255, 0.42) ${fillPct}%)`,
+                                      WebkitBackgroundClip: 'text',
+                                      backgroundClip: 'text',
+                                      color: 'transparent',
+                                    }}
+                                    className={`inline-block transition-transform duration-100 ${
+                                      isNow ? 'scale-105' : ''
                                     }`}
                                   >
                                     {w.text}
@@ -833,16 +826,12 @@ export default function VoiceShowGameScreen() {
                         </p>
                       );
                     })}
-
                   </div>
                 )}
               </div>
             )}
           </div>
         )}
-
-
-
         {(phase === 'scoring' || phase === 'performance_result') && currentPerf && (
           <div className="max-w-4xl w-full space-y-6 text-center">
             <h2 className="text-3xl md:text-4xl font-black">{currentPerf.participant_name}</h2>
@@ -850,7 +839,7 @@ export default function VoiceShowGameScreen() {
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div className="bg-purple-900/40 border border-purple-400/30 rounded-2xl p-6">
                 <div className="text-sm text-purple-200 font-semibold">🤖 ИИ-вокальный эксперт</div>
-                 {uploadingWav || currentPerf.status === 'scoring' ? (
+                {uploadingWav || currentPerf.status === 'scoring' ? (
                   <div className="text-xl font-bold text-amber-300 mt-4 animate-pulse">
                     Анализ нот и ритма...
                   </div>
@@ -880,8 +869,8 @@ export default function VoiceShowGameScreen() {
                 ) : (
                   <div className="text-sm text-gray-400 mt-4">Нет записи или MIDI-эталона</div>
                 )}
-
               </div>
+
               <div className="bg-blue-900/40 border border-blue-400/30 rounded-2xl p-6">
                 <div className="text-sm text-blue-200 font-semibold">
                   👨‍⚖️ Оценки жюри ({currentPerf.jury_scores?.length || 0}/

@@ -1,10 +1,12 @@
 export interface LrcWord {
   timeSec: number;
+  endSec?: number;
   text: string;
 }
 
 export interface LrcLine {
   timeSec: number | null;
+  endSec?: number | null;
   text: string;
   words: LrcWord[];
 }
@@ -21,7 +23,6 @@ export function parseEnhancedLrc(raw: string | null | undefined): LrcLine[] {
   const normalized = raw.replace(/\r\n/g, '\n').trim();
   if (!normalized) return [];
 
-  // Поддержка SRT (00:00:01,000 --> 00:00:04,000)
   if (normalized.includes('-->')) {
     const blocks = normalized.split(/\n\s*\n/);
     const result: LrcLine[] = [];
@@ -44,7 +45,7 @@ export function parseEnhancedLrc(raw: string | null | undefined): LrcLine[] {
     if (result.length > 0) return result;
   }
 
-  return normalized
+  const parsed = normalized
     .split('\n')
     .map((line): LrcLine | null => {
       const lineMatch = line.match(/^\[(\d{1,3}):(\d{2})(?:[.,](\d{1,3}))?\]\s*(.*)$/);
@@ -52,7 +53,6 @@ export function parseEnhancedLrc(raw: string | null | undefined): LrcLine[] {
       const body = lineMatch ? lineMatch[4].trim() : line.trim();
       if (!body) return null;
 
-      // Проверяем пословные теги <mm:ss.xx>Слово
       const wordRegex = /<(\d{1,3}):(\d{2})(?:[.,](\d{1,3}))?>\s*([^<]+)/g;
       const words: LrcWord[] = [];
       let wMatch: RegExpExecArray | null;
@@ -78,6 +78,30 @@ export function parseEnhancedLrc(raw: string | null | undefined): LrcLine[] {
       };
     })
     .filter((item): item is LrcLine => item !== null && item.text.length > 0);
+
+  // Вычисляем дефолтные endSec для слов и строк по следующему элементу
+  for (let i = 0; i < parsed.length; i++) {
+    const line = parsed[i];
+    const nextLineStart =
+      i + 1 < parsed.length && parsed[i + 1].timeSec !== null
+        ? parsed[i + 1].timeSec!
+        : (line.timeSec ?? 0) + Math.max(2.5, line.words.length * 0.45);
+
+    if (line.timeSec !== null && (line.endSec === undefined || line.endSec === null)) {
+      line.endSec = Math.max(line.timeSec + 0.3, nextLineStart);
+    }
+
+    for (let j = 0; j < line.words.length; j++) {
+      const w = line.words[j];
+      if (w.endSec === undefined) {
+        const nextWStart =
+          j + 1 < line.words.length ? line.words[j + 1].timeSec : (line.endSec ?? w.timeSec + 0.4);
+        w.endSec = Math.max(w.timeSec + 0.02, nextWStart);
+      }
+    }
+  }
+
+  return parsed;
 }
 
 export function formatLrcTag(sec: number): string {
@@ -107,5 +131,3 @@ export function serializeEnhancedLrc(lines: LrcLine[]): string {
     })
     .join('\n');
 }
-
-

@@ -38,12 +38,16 @@ class MusicTracksController
      * GET /api/v1/music-tracks
      * Список треков с пагинацией и фильтрами.
      */
+    /**
+     * GET /api/v1/music-tracks
+     * Список треков с пагинацией и фильтрами.
+     */
     public function index(Request $request): void
     {
         $db = Database::getInstance();
 
         $page = max(1, (int) $request->query('page', 1));
-        $perPage = min(100, max(1, (int) $request->query('per_page', 20)));
+        $perPage = min(1000, max(1, (int) $request->query('per_page', 20)));
         $offset = ($page - 1) * $perPage;
 
         $where = [];
@@ -51,7 +55,7 @@ class MusicTracksController
 
         // Фильтр по тематике
         $themeId = $request->query('theme_id');
-        if ($themeId !== null) {
+        if ($themeId !== null && $themeId !== '') {
             $where[] = 'mt.id IN (SELECT music_track_id FROM music_track_themes WHERE theme_id = :theme_id)';
             $params[':theme_id'] = (int) $themeId;
         }
@@ -77,6 +81,17 @@ class MusicTracksController
             $params[':has_voice'] = (int) $hasVoice;
         }
 
+        // Фильтр для «Шоу Голос»: заполнено хотя бы одно поле из блока 2.2
+        $voiceReady = $request->query('voice_ready');
+        if ($voiceReady === '1') {
+            $where[] = "(
+                (mt.minus_path IS NOT NULL AND mt.minus_path != '') OR
+                (mt.video_clip_path IS NOT NULL AND mt.video_clip_path != '') OR
+                (mt.midi_full_path IS NOT NULL AND mt.midi_full_path != '') OR
+                (mt.subtitle_path IS NOT NULL AND mt.subtitle_path != '')
+            )";
+        }
+
         // Фильтр по лото
         $hasLotto = $request->query('has_lotto');
         if ($hasLotto !== null) {
@@ -90,8 +105,9 @@ class MusicTracksController
             $where[] = '(mt.title LIKE :search OR mt.artist LIKE :search)';
             $params[':search'] = '%' . $search . '%';
         }
-		// условие видимости треков по пользователям
-		$auth = $this->getAuthContext($request);
+
+        // Условие видимости треков по пользователям
+        $auth = $this->getAuthContext($request);
         if ($auth['role'] === 'host') {
             $where[] = '(mt.is_public = 1 OR mt.created_by_user_id = :owner_id)';
             $params[':owner_id'] = $auth['user_id'];
@@ -99,13 +115,11 @@ class MusicTracksController
 
         $whereClause = !empty($where) ? 'WHERE ' . implode(' AND ', $where) : '';
 
-        // Общее количество
         $total = (int) $db->fetchColumn(
             "SELECT COUNT(*) FROM music_tracks mt {$whereClause}",
             $params
         );
 
-        // Получаем данные
         $tracks = $db->fetchAll(
             "SELECT mt.*, u.display_name AS author_name FROM music_tracks mt 
              LEFT JOIN users u ON mt.created_by_user_id = u.id 
@@ -113,9 +127,49 @@ class MusicTracksController
             array_merge($params, [':limit' => $perPage, ':offset' => $offset])
         );
 
+        if ($voiceReady === '1' && !empty($tracks)) {
+            $trackIds = array_map(static fn(array $t): int => (int) $t['id'], $tracks);
+            $placeholders = implode(',', $trackIds);
+            $themeRows = $db->fetchAll(
+                "SELECT mtt.music_track_id, t.id AS theme_id, t.name AS theme_name
+                 FROM music_track_themes mtt
+                 INNER JOIN themes t ON t.id = mtt.theme_id
+                 WHERE mtt.music_track_id IN ({$placeholders})
+                 ORDER BY t.sort_order ASC"
+            );
+
+            $themesByTrack = [];
+            foreach ($themeRows as $tr) {
+                $tid = (int) $tr['music_track_id'];
+                $themesByTrack[$tid][] = [
+                    'id'   => (int) $tr['theme_id'],
+                    'name' => (string) $tr['theme_name'],
+                ];
+            }
+
+            $uploader = new FileUploader();
+            foreach ($tracks as &$t) {
+                $tid = (int) $t['id'];
+                $t['themes'] = $themesByTrack[$tid] ?? [];
+                $t['lyrics_preview'] = null;
+                if (!empty($t['subtitle_path'])) {
+                    $subFile = $uploader->urlToPath($t['subtitle_path']);
+                    if ($subFile && file_exists($subFile)) {
+                        $rawSub = $this->extractSubtitleText($subFile);
+                        $clean = preg_replace('/\[\d{1,3}:\d{2}(?:[.,]\d{1,3})?\]/', '', $rawSub);
+                        $clean = preg_replace('/<\d{1,3}:\d{2}(?:[.,]\d{1,3})?>/', '', (string) $clean);
+                        $clean = preg_replace('/^\d+\s*$/m', '', (string) $clean);
+                        $clean = preg_replace('/\d{2}:\d{2}:\d{2}[,.]\d{3}\s*-->.*$/m', '', (string) $clean);
+                        $t['lyrics_preview'] = trim((string) $clean);
+                    }
+                }
+            }
+            unset($t);
+        }
 
         Response::paginated($tracks, $page, $perPage, $total);
     }
+
 
     /**
      * GET /api/v1/music-tracks/{id}
@@ -662,7 +716,13 @@ class MusicTracksController
 
         try {
             $runner = new WorkerRunner();
-            $res = $runner->vocalsToMidi($vocalsPath, $midiOutPath);
+            $midiOptions = [
+                'median_ms'   => (int) $request->input('median_ms', 220),
+                'min_note_ms' => (int) $request->input('min_note_ms', 240),
+                'sensitivity' => (int) $request->input('sensitivity', 75),
+                'quantize_ms' => (int) $request->input('quantize_ms', 30),
+            ];
+            $res = $runner->vocalsToMidi($vocalsPath, $midiOutPath, $midiOptions);
 
             if (!empty($track['midi_full_path'])) {
                 $uploader->delete($track['midi_full_path']);

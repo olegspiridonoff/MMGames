@@ -201,12 +201,17 @@ class WorkerRunner
     /**
      * Быстрая генерация MIDI из уже извлечённой а-капеллы (--vocals-only).
      */
-    public function vocalsToMidi(string $vocalsPath, string $midiOutPath): array
+    public function vocalsToMidi(string $vocalsPath, string $midiOutPath, array $options = []): array
     {
         $script = $this->workersPath . DIRECTORY_SEPARATOR . 'separate_and_midi.py';
         if (!file_exists($script)) {
             throw new \RuntimeException("Worker script not found: {$script}");
         }
+
+        $medianMs = max(40, min(600, (int) ($options['median_ms'] ?? 220)));
+        $minNoteMs = max(60, min(800, (int) ($options['min_note_ms'] ?? 240)));
+        $sensitivity = max(10, min(95, (int) ($options['sensitivity'] ?? 75)));
+        $quantizeMs = max(0, min(250, (int) ($options['quantize_ms'] ?? 30)));
 
         $args = [
             '--input', $vocalsPath,
@@ -214,6 +219,10 @@ class WorkerRunner
             '--midi-path', $midiOutPath,
             '--prefix', 'voc_' . time(),
             '--vocals-only',
+            '--median-ms', (string) $medianMs,
+            '--min-note-ms', (string) $minNoteMs,
+            '--sensitivity', (string) $sensitivity,
+            '--quantize-ms', (string) $quantizeMs,
         ];
 
         $result = $this->execute($script, $args);
@@ -223,6 +232,7 @@ class WorkerRunner
 
         return $result['data'];
     }
+
 
 
     /**

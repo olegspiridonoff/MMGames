@@ -27,8 +27,15 @@ except ImportError as e:
     sys.exit(10)
 
 
-def vocals_wav_to_midi(wav_path: str, midi_out_path: str) -> int:
-    """Конвертировать а-капеллу WAV в чистый вокальный MIDI (Polysynth, без коротких выбросов)."""
+def vocals_wav_to_midi(
+    wav_path: str,
+    midi_out_path: str,
+    median_ms: int = 220,
+    min_note_ms: int = 240,
+    sensitivity: int = 75,
+    quantize_ms: int = 30,
+) -> int:
+    """Конвертировать а-капеллу WAV в вокальный MIDI с настраиваемыми параметрами сглаживания."""
     y, sr = librosa.load(wav_path, sr=22050, mono=True)
     if len(y) < 2048:
         raise RuntimeError('Аудиофайл слишком короткий для анализа')
@@ -41,7 +48,10 @@ def vocals_wav_to_midi(wav_path: str, midi_out_path: str) -> int:
     if peak_rms <= 1e-6:
         raise RuntimeError('В а-капелле отсутствует полезный сигнал')
 
-    silence_thresh = peak_rms * 0.03
+    # Чувствительность 10..90% -> порог тишины от 0.12 (низкая) до 0.01 (высокая) и порог уверенности pYIN
+    sens_norm = max(0.1, min(0.95, float(sensitivity) / 100.0))
+    silence_thresh = peak_rms * (0.13 - sens_norm * 0.12)
+    prob_thresh = 0.65 - sens_norm * 0.30
 
     f0, voiced_flag, voiced_probs = librosa.pyin(
         y,
@@ -57,34 +67,39 @@ def vocals_wav_to_midi(wav_path: str, midi_out_path: str) -> int:
     midi_notes = np.zeros(n_frames, dtype=np.int32)
 
     for i in range(n_frames):
-        if f0[i] > 0 and rms[i] >= silence_thresh and (voiced_flag[i] or voiced_probs[i] >= 0.45):
+        if f0[i] > 0 and rms[i] >= silence_thresh and (voiced_flag[i] or voiced_probs[i] >= prob_thresh):
             midi_notes[i] = int(round(69.0 + 12.0 * np.log2(float(f0[i]) / 440.0)))
 
-    # 1. Широкое медианное сглаживание (19 кадров ~220 мс) — полностью гасит вибрато и глиссандо
+    # 1. Медианное сглаживание по заданному окну median_ms
+    med_frames = max(3, int(round((median_ms / 1000.0) / frame_sec)))
+    if med_frames % 2 == 0:
+        med_frames += 1
+    half_win = med_frames // 2
+    min_valid_in_win = max(2, half_win + 1)
+
     smoothed = np.zeros_like(midi_notes)
-    half_win = 9
     for i in range(n_frames):
         lo = max(0, i - half_win)
         hi = min(n_frames, i + half_win + 1)
         win = midi_notes[lo:hi]
         non_zero = win[win > 0]
-        if len(non_zero) >= 10:
+        if len(non_zero) >= min_valid_in_win:
             smoothed[i] = int(np.median(non_zero))
 
-    # 2. Поглощаем любые промежуточные вставки короче ~220 мс (19 кадров) между одинаковыми нотами
+    # 2. Поглощение коротких выбросов (короче min_note_ms) между одинаковыми нотами
+    min_note_frames = max(3, int(round((min_note_ms / 1000.0) / frame_sec)))
     i = 0
     while i < n_frames:
         p = smoothed[i]
         j = i
         while j < n_frames and smoothed[j] == p:
             j += 1
-        if p > 0 and (j - i) < 19 and i > 0 and j < n_frames and smoothed[i - 1] == smoothed[j]:
+        if p > 0 and (j - i) < min_note_frames and i > 0 and j < n_frames and smoothed[i - 1] == smoothed[j]:
             smoothed[i:j] = smoothed[i - 1]
         i = j
 
-    # 3. Сборка нот (отсекаем всё, что короче ~0.24 сек = 21 кадр)
+    # 3. Сборка нот длительностью >= min_note_ms
     raw_notes = []
-    min_note_frames = 21
     cur_pitch = 0
     start_idx = 0
 
@@ -112,12 +127,14 @@ def vocals_wav_to_midi(wav_path: str, midi_out_path: str) -> int:
             vel,
         ])
 
-    # 4. Мелкое квантование (1/64 = 0.03125 с) + склейка только одинаковых нот с паузой < 0.15 с
-    grid = 0.03125
+    # 4. Квантизация по шагу quantize_ms (0 = отключено) + склейка одинаковых нот
+    grid = max(0.0, float(quantize_ms) / 1000.0)
+    min_sec = max(0.06, float(min_note_ms) / 1000.0 * 0.85)
     clean_notes = []
+
     for st, en, pitch, vel in raw_notes:
-        q_st = round(st / grid) * grid
-        q_en = max(q_st + 0.22, round(en / grid) * grid)
+        q_st = round(st / grid) * grid if grid > 0 else st
+        q_en = max(q_st + min_sec, round(en / grid) * grid) if grid > 0 else en
         if clean_notes:
             prev = clean_notes[-1]
             if q_st < prev[1]:
@@ -129,11 +146,10 @@ def vocals_wav_to_midi(wav_path: str, midi_out_path: str) -> int:
                 continue
         clean_notes.append([q_st, q_en, pitch, vel])
 
-    # 5. Запись в MIDI с тембром Pad 3 (polysynth) — GM program 90
     pm = pretty_midi.PrettyMIDI(initial_tempo=120.0)
     inst = pretty_midi.Instrument(program=90, name='Polysynth Vocal')
     for st, en, pitch, vel in clean_notes:
-        if en - st >= 0.20:
+        if en - st >= min_sec * 0.8:
             inst.notes.append(pretty_midi.Note(
                 velocity=int(vel),
                 pitch=int(pitch),
@@ -145,6 +161,7 @@ def vocals_wav_to_midi(wav_path: str, midi_out_path: str) -> int:
     os.makedirs(os.path.dirname(midi_out_path), exist_ok=True)
     pm.write(midi_out_path)
     return len(inst.notes)
+
 
 
 def convert_wav_to_mp3(ffmpeg_bin: str, wav_path: str, mp3_path: str, bitrate: str) -> None:
@@ -170,6 +187,11 @@ def main() -> None:
     parser.add_argument('--minus-bitrate', default='192k', help='MP3 bitrate for minus')
     parser.add_argument('--vocals-bitrate', default='128k', help='MP3 bitrate for vocals')
     parser.add_argument('--vocals-only', action='store_true', help='Generate MIDI directly from vocals file')
+    parser.add_argument('--median-ms', type=int, default=220, help='Median filter window in ms')
+    parser.add_argument('--min-note-ms', type=int, default=240, help='Minimum note duration in ms')
+    parser.add_argument('--sensitivity', type=int, default=75, help='Vocal sensitivity 10..90')
+    parser.add_argument('--quantize-ms', type=int, default=30, help='Quantization step in ms (0=off)')
+
     args = parser.parse_args()
 
     if not os.path.exists(args.input):
@@ -178,7 +200,14 @@ def main() -> None:
 
     if args.vocals_only:
         try:
-            note_count = vocals_wav_to_midi(args.input, args.midi_path)
+            note_count = vocals_wav_to_midi(
+                args.input, 
+                args.midi_path,
+                median_ms=args.median_ms,
+                min_note_ms=args.min_note_ms,
+                sensitivity=args.sensitivity,
+                quantize_ms=args.quantize_ms,
+                )
             print(json.dumps({
                 'success': True,
                 'data': {
@@ -222,7 +251,14 @@ def main() -> None:
         shutil.move(inst_src, minus_wav)
         shutil.move(vocal_src, vocals_wav)
 
-        note_count = vocals_wav_to_midi(vocals_wav, args.midi_path)
+        note_count = vocals_wav_to_midi(
+                vocals_wav, 
+                args.midi_path,
+                median_ms=args.median_ms,
+                min_note_ms=args.min_note_ms,
+                sensitivity=args.sensitivity,
+                quantize_ms=args.quantize_ms,
+                )
 
         minus_filename = f'minus_{args.prefix}.mp3'
         vocals_filename = f'vocals_{args.prefix}.mp3'

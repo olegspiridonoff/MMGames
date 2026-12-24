@@ -1,5 +1,5 @@
 /**
- * VoiceKaraokeEditor — загрузка минусовки, MIDI и визуальный таймкод-редактор субтитров (.lrc/.srt/.kar).
+ * VoiceKaraokeEditor — загрузка минусовки, MIDI, визуальный таймкод-редактор и пословный таймлайн субтитров.
  */
 
 import { useState, useRef, useEffect } from 'react';
@@ -10,6 +10,7 @@ import {
   parseEnhancedLrc,
   serializeEnhancedLrc,
 } from '../../../shared/utils/lrcParser';
+import LineWordTimeline from './LineWordTimeline';
 
 interface VoiceKaraokeEditorProps {
   trackId: number;
@@ -51,6 +52,13 @@ export default function VoiceKaraokeEditor({
   const [aligning, setAligning] = useState(false);
   const [extractedVocalsUrl, setExtractedVocalsUrl] = useState<string | null>(null);
 
+  const [generatingMidi, setGeneratingMidi] = useState(false);
+  const [showMidiTuning, setShowMidiTuning] = useState(false);
+  const [midiMedianMs, setMidiMedianMs] = useState(220);
+  const [midiMinNoteMs, setMidiMinNoteMs] = useState(240);
+  const [midiSensitivity, setMidiSensitivity] = useState(75);
+  const [midiQuantizeMs, setMidiQuantizeMs] = useState(30);
+
   const detectDefaultLang = (t?: string, a?: string): 'ru' | 'en' => {
     const combined = `${t || ''} ${a || ''}`;
     return /[а-яА-ЯёЁ]/.test(combined) ? 'ru' : 'en';
@@ -66,22 +74,31 @@ export default function VoiceKaraokeEditor({
 
   const effectiveVocalsUrl = extractedVocalsUrl || vocalsPath;
 
-
   const [rawTextMode, setRawTextMode] = useState(false);
   const [rawDraft, setRawDraft] = useState(initialSubtitleContent || '');
   const [lines, setLines] = useState<LrcLine[]>(() => parseEnhancedLrc(initialSubtitleContent));
   const [activeCursor, setActiveCursor] = useState(0);
   const [currentPlaySec, setCurrentPlaySec] = useState(0);
 
+  const [previewMode, setPreviewMode] = useState<'full' | 'minus'>('full');
+  const [expandedTimelineIdx, setExpandedTimelineIdx] = useState<number | null>(null);
+
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const previewSrc = minusPath || fullTrackPath;
+  const lineRowRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const [isAudioPlaying, setIsAudioPlaying] = useState(false);
+  const [playbackRate, setPlaybackRate] = useState<number>(1);
+
+  const previewSrc =
+    previewMode === 'full'
+      ? fullTrackPath || minusPath
+      : minusPath || fullTrackPath;
 
   useEffect(() => {
     setRawDraft(initialSubtitleContent || '');
     setLines(parseEnhancedLrc(initialSubtitleContent));
     setActiveCursor(0);
+    setExpandedTimelineIdx(null);
   }, [initialSubtitleContent]);
-
   const handleUploadVideo = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -96,6 +113,7 @@ export default function VoiceKaraokeEditor({
       setUploadingVideo(false);
     }
   };
+
   const handleAutoSeparate = async () => {
     if (!fullTrackPath) return;
     if (
@@ -171,13 +189,19 @@ export default function VoiceKaraokeEditor({
         lyrics_text: currentText,
         language: alignLang,
       });
-
       const jobId = startRes.data?.job_id;
       if (!jobId) throw new Error('Сервер не вернул ID задачи синхронизации');
 
       const resultData = await new Promise<{ subtitle_content?: string; word_count?: number }>(
         (resolve, reject) => {
+          let attempts = 0;
           const timer = window.setInterval(async () => {
+            attempts += 1;
+            if (attempts > 90) {
+              window.clearInterval(timer);
+              reject(new Error('Превышено время ожидания (3 мин). Проверьте align_lyrics.log'));
+              return;
+            }
             try {
               const stRes = await api.get<{
                 status: 'processing' | 'done' | 'error';
@@ -215,6 +239,28 @@ export default function VoiceKaraokeEditor({
       setAligning(false);
     }
   };
+  const handleGenerateMidiFromVocals = async () => {
+    if (!effectiveVocalsUrl) return;
+    setGeneratingMidi(true);
+    try {
+      const res = await api.post<{ note_count?: number }>(
+        `/music-tracks/${trackId}/midi/from-vocals`,
+        {
+          median_ms: midiMedianMs,
+          min_note_ms: midiMinNoteMs,
+          sensitivity: midiSensitivity,
+          quantize_ms: midiQuantizeMs,
+        }
+      );
+      onUpdated();
+      alert(`MIDI-эталон перегенерирован из а-капеллы! Извлечено нот: ${res.data?.note_count || 0}.`);
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : 'Ошибка генерации MIDI из а-капеллы');
+    } finally {
+      setGeneratingMidi(false);
+    }
+  };
+
   const handleUploadMinus = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -249,26 +295,6 @@ export default function VoiceKaraokeEditor({
     }
   };
 
-  const [generatingMidi, setGeneratingMidi] = useState(false);
-
-  const handleGenerateMidiFromVocals = async () => {
-    if (!effectiveVocalsUrl) return;
-    setGeneratingMidi(true);
-    try {
-      const res = await api.post<{ note_count?: number }>(
-        `/music-tracks/${trackId}/midi/from-vocals`,
-        {}
-      );
-      onUpdated();
-      alert(`MIDI-эталон перегенерирован из а-капеллы! Извлечено нот: ${res.data?.note_count || 0}.`);
-    } catch (err: unknown) {
-      alert(err instanceof Error ? err.message : 'Ошибка генерации MIDI из а-капеллы');
-    } finally {
-      setGeneratingMidi(false);
-    }
-  };
-
-
   const handleUploadSubtitleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -295,6 +321,7 @@ export default function VoiceKaraokeEditor({
     const parsed = parseEnhancedLrc(rawDraft);
     setLines(parsed);
     setActiveCursor(0);
+    setExpandedTimelineIdx(null);
     setRawTextMode(false);
   };
 
@@ -305,7 +332,7 @@ export default function VoiceKaraokeEditor({
 
     setLines((prev) =>
       prev.map((item, idx) =>
-        idx === activeCursor ? { ...item, timeSec: rounded, words: [] } : item
+        idx === activeCursor ? { ...item, timeSec: rounded, endSec: null, words: [] } : item
       )
     );
     if (activeCursor < lines.length - 1) {
@@ -315,8 +342,11 @@ export default function VoiceKaraokeEditor({
 
   const handleClearLineTime = (idx: number) => {
     setLines((prev) =>
-      prev.map((item, i) => (i === idx ? { ...item, timeSec: null, words: [] } : item))
+      prev.map((item, i) => (i === idx ? { ...item, timeSec: null, endSec: null, words: [] } : item))
     );
+    if (expandedTimelineIdx === idx) {
+      setExpandedTimelineIdx(null);
+    }
   };
 
   const handleSeekToLine = (sec: number | null) => {
@@ -343,6 +373,15 @@ export default function VoiceKaraokeEditor({
       setSavingLrc(false);
     }
   };
+
+  const handleCancelChanges = () => {
+    if (!confirm('Действительно отменить?')) return;
+    setRawDraft(initialSubtitleContent || '');
+    setLines(parseEnhancedLrc(initialSubtitleContent));
+    setExpandedTimelineIdx(null);
+    setRawTextMode(false);
+  };
+
   let playingIdx = -1;
   for (let i = 0; i < lines.length; i++) {
     const t = lines[i].timeSec;
@@ -351,6 +390,48 @@ export default function VoiceKaraokeEditor({
     }
   }
 
+  useEffect(() => {
+    if (audioRef.current) {
+      audioRef.current.playbackRate = playbackRate;
+    }
+  }, [playbackRate, previewSrc]);
+
+  useEffect(() => {
+    if (!isAudioPlaying || playingIdx < 0) return;
+    setActiveCursor(playingIdx);
+    setExpandedTimelineIdx(playingIdx);
+    const rowEl = lineRowRefs.current[playingIdx];
+    if (rowEl) {
+      rowEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [isAudioPlaying, playingIdx]);
+
+  const togglePlayPause = () => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    if (audio.paused) {
+      audio.play().catch(() => {});
+    } else {
+      audio.pause();
+    }
+  };
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== 'Space') return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) {
+        return;
+      }
+      if (!audioRef.current) return;
+      e.preventDefault();
+      togglePlayPause();
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  });
   return (
     <div className="card p-6 space-y-5">
       <div>
@@ -477,19 +558,96 @@ export default function VoiceKaraokeEditor({
                 />
               </label>
               {effectiveVocalsUrl && (
-                <button
-                  type="button"
-                  disabled={generatingMidi}
-                  onClick={handleGenerateMidiFromVocals}
-                  className="btn-secondary btn-sm"
-                  title="Быстро создать MIDI за 5 секунд из уже извлечённой а-капеллы"
-                >
-                  {generatingMidi ? '⏳ Генерация MIDI...' : '🪄 Из а-капеллы'}
-                </button>
+                <>
+                  <button
+                    type="button"
+                    disabled={generatingMidi}
+                    onClick={handleGenerateMidiFromVocals}
+                    className="btn-secondary btn-sm"
+                    title="Быстро создать MIDI из уже извлечённой а-капеллы"
+                  >
+                    {generatingMidi ? '⏳ Генерация...' : '🪄 Из а-капеллы'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowMidiTuning((v) => !v)}
+                    className="btn-secondary btn-sm"
+                    title="Настроить параметры распознавания нот"
+                  >
+                    🎛️
+                  </button>
+                </>
               )}
             </div>
           )}
 
+          {canEdit && effectiveVocalsUrl && showMidiTuning && (
+            <div className="pt-2 border-t border-gray-200 space-y-2.5 text-xs">
+              <div>
+                <div className="flex justify-between text-gray-700">
+                  <span>Медианный фильтр (сглаживание):</span>
+                  <span className="font-mono font-bold">{midiMedianMs} мс</span>
+                </div>
+                <input
+                  type="range"
+                  min={60}
+                  max={400}
+                  step={20}
+                  value={midiMedianMs}
+                  onChange={(e) => setMidiMedianMs(Number(e.target.value))}
+                  className="w-full accent-indigo-600"
+                />
+              </div>
+
+              <div>
+                <div className="flex justify-between text-gray-700">
+                  <span>Мин. длительность ноты:</span>
+                  <span className="font-mono font-bold">{midiMinNoteMs} мс</span>
+                </div>
+                <input
+                  type="range"
+                  min={80}
+                  max={500}
+                  step={20}
+                  value={midiMinNoteMs}
+                  onChange={(e) => setMidiMinNoteMs(Number(e.target.value))}
+                  className="w-full accent-indigo-600"
+                />
+              </div>
+
+              <div>
+                <div className="flex justify-between text-gray-700">
+                  <span>Чувствительность к тихому вокалу:</span>
+                  <span className="font-mono font-bold">{midiSensitivity}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={15}
+                  max={90}
+                  step={5}
+                  value={midiSensitivity}
+                  onChange={(e) => setMidiSensitivity(Number(e.target.value))}
+                  className="w-full accent-indigo-600"
+                />
+              </div>
+
+              <div>
+                <div className="flex justify-between text-gray-700">
+                  <span>Квантование (0 = без привязки к сетке):</span>
+                  <span className="font-mono font-bold">{midiQuantizeMs} мс</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={120}
+                  step={10}
+                  value={midiQuantizeMs}
+                  onChange={(e) => setMidiQuantizeMs(Number(e.target.value))}
+                  className="w-full accent-indigo-600"
+                />
+              </div>
+            </div>
+          )}
         </div>
       </div>
       {/* Визуальный редактор субтитров */}
@@ -530,7 +688,6 @@ export default function VoiceKaraokeEditor({
                   </button>
                 </div>
               )}
-
               <label className="btn-secondary btn-sm cursor-pointer">
                 {uploadingSub ? 'Загрузка...' : '📂 Импорт .lrc / .srt / .kar'}
                 <input
@@ -576,16 +733,68 @@ export default function VoiceKaraokeEditor({
               <div className="p-3 rounded-lg bg-slate-900 text-white space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs text-slate-300">
-                    1. Запустите плеер → 2. Нажимайте «Отметить строку» или запустите пословную ИИ-синхронизацию
+                    1. Запустите плеер (Пробел) → 2. Отмечайте строки или настройте слова на таймлайне
                   </span>
-                  <span className="font-mono text-sm text-amber-300 font-bold">
-                    {formatLrcTag(currentPlaySec)}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="inline-flex items-center gap-1 bg-slate-800 px-1.5 py-0.5 rounded-lg text-xs">
+                      <span className="text-slate-400 px-1">Скорость:</span>
+                      {[0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map((rate) => (
+                        <button
+                          key={rate}
+                          type="button"
+                          onClick={() => setPlaybackRate(rate)}
+                          className={`px-1.5 py-0.5 rounded font-mono transition ${
+                            playbackRate === rate
+                              ? 'bg-amber-400 text-slate-950 font-bold'
+                              : 'text-slate-300 hover:bg-slate-700'
+                          }`}
+                        >
+                          {rate}x
+                        </button>
+                      ))}
+                    </div>
+
+                    {fullTrackPath && minusPath && (
+                      <div className="inline-flex rounded-lg bg-slate-800 p-0.5 text-xs">
+                        <button
+                          type="button"
+                          onClick={() => setPreviewMode('full')}
+                          className={`px-2 py-0.5 rounded-md transition ${
+                            previewMode === 'full'
+                              ? 'bg-indigo-600 text-white font-semibold'
+                              : 'text-slate-300 hover:text-white'
+                          }`}
+                        >
+                          🎤 Со словами
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPreviewMode('minus')}
+                          className={`px-2 py-0.5 rounded-md transition ${
+                            previewMode === 'minus'
+                              ? 'bg-indigo-600 text-white font-semibold'
+                              : 'text-slate-300 hover:text-white'
+                          }`}
+                        >
+                          🎶 Минус
+                        </button>
+                      </div>
+                    )}
+                    <span className="font-mono text-sm text-amber-300 font-bold">
+                      {formatLrcTag(currentPlaySec)}
+                    </span>
+                  </div>
                 </div>
                 <audio
                   ref={audioRef}
                   controls
                   src={previewSrc}
+                  onPlay={(e) => {
+                    e.currentTarget.playbackRate = playbackRate;
+                    setIsAudioPlaying(true);
+                  }}
+                  onPause={() => setIsAudioPlaying(false)}
+                  onEnded={() => setIsAudioPlaying(false)}
                   onTimeUpdate={(e) => setCurrentPlaySec(e.currentTarget.currentTime)}
                   className="w-full h-9"
                 />
@@ -619,58 +828,176 @@ export default function VoiceKaraokeEditor({
                 Текст песни пока пуст. Нажмите «✏️ Вставить / править текст» или запустите ИИ-синхронизацию.
               </div>
             ) : (
-              <div className="max-h-80 overflow-y-auto border rounded-lg divide-y bg-white">
+              <div className="max-h-[34rem] overflow-y-auto border rounded-lg divide-y bg-white">
                 {lines.map((line, idx) => {
                   const isCursor = idx === activeCursor;
                   const isPlayingNow = idx === playingIdx;
+                  const isExpanded = expandedTimelineIdx === idx;
+
+                  const nextLineStart =
+                    idx + 1 < lines.length && lines[idx + 1].timeSec !== null
+                      ? lines[idx + 1].timeSec
+                      : null;
+
+                  let fillPct = 0;
+                  if (line.timeSec !== null) {
+                    const endT = line.endSec ?? nextLineStart ?? line.timeSec + 3.0;
+                    if (currentPlaySec >= endT) {
+                      fillPct = isPlayingNow ? 100 : 0;
+                    } else if (currentPlaySec > line.timeSec && endT > line.timeSec) {
+                      fillPct = Math.min(
+                        100,
+                        Math.max(0, ((currentPlaySec - line.timeSec) / (endT - line.timeSec)) * 100)
+                      );
+                    }
+                  }
+
                   return (
                     <div
                       key={idx}
-                      onClick={() => setActiveCursor(idx)}
-                      className={`px-3 py-2 flex items-center justify-between gap-3 cursor-pointer text-sm ${
-                        isPlayingNow
-                          ? 'bg-amber-50 font-bold text-amber-900'
-                          : isCursor
-                            ? 'bg-blue-50'
-                            : 'hover:bg-gray-50'
-                      }`}
+                      ref={(el) => {
+                        lineRowRefs.current[idx] = el;
+                      }}
+                      className="bg-white"
                     >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <span className="text-xs text-gray-400 w-6 shrink-0">{idx + 1}.</span>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleSeekToLine(line.timeSec);
-                          }}
-                          className={`px-2 py-0.5 rounded font-mono text-xs shrink-0 ${
-                            line.timeSec !== null
-                              ? 'bg-indigo-100 text-indigo-800 hover:bg-indigo-200'
-                              : 'bg-gray-100 text-gray-400'
-                          }`}
-                          title="Перемотать плеер на эту строку"
-                        >
-                          {line.timeSec !== null ? formatLrcTag(line.timeSec) : '[--:--.--]'}
-                        </button>
-                        {line.words.length > 0 && (
-                          <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold shrink-0">
-                            пословно ({line.words.length})
-                          </span>
-                        )}
-                        <span className="truncate">{line.text}</span>
+                      <div
+                        onClick={() => {
+                          setActiveCursor(idx);
+                          if (line.timeSec !== null) {
+                            setExpandedTimelineIdx(idx);
+                          }
+                        }}
+                        style={
+                          fillPct > 0
+                            ? {
+                                backgroundImage: `linear-gradient(90deg, rgba(251, 191, 36, 0.28) ${fillPct}%, rgba(251, 191, 36, 0.06) ${fillPct}%)`,
+                              }
+                            : undefined
+                        }
+                        className={`px-3 py-2 flex items-center justify-between gap-3 cursor-pointer text-sm transition-colors ${
+                          isPlayingNow
+                            ? 'font-bold text-amber-950'
+                            : isCursor
+                              ? 'bg-blue-50/70'
+                              : 'hover:bg-gray-50'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span className="text-xs text-gray-400 w-6 shrink-0">{idx + 1}.</span>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleSeekToLine(line.timeSec);
+                            }}
+                            className={`px-2 py-0.5 rounded font-mono text-xs shrink-0 ${
+                              line.timeSec !== null
+                                ? 'bg-indigo-100 text-indigo-800 hover:bg-indigo-200'
+                                : 'bg-gray-100 text-gray-400'
+                            }`}
+                            title="Перемотать плеер на эту строку"
+                          >
+                            {line.timeSec !== null ? formatLrcTag(line.timeSec) : '[--:--.--]'}
+                          </button>
+                          {line.words.length > 0 && (
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold shrink-0">
+                              пословно ({line.words.length})
+                            </span>
+                          )}
+                          <span className="truncate">{line.text}</span>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {line.timeSec !== null && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setExpandedTimelineIdx(isExpanded ? null : idx);
+                              }}
+                              className={`px-2 py-0.5 rounded text-xs font-medium ${
+                                isExpanded
+                                  ? 'bg-slate-800 text-amber-300'
+                                  : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+                              }`}
+                              title="Открыть визуальный таймлайн слов"
+                            >
+                              🎞 {isExpanded ? 'Скрыть' : 'Таймлайн'}
+                            </button>
+                          )}
+                          {canEdit && line.timeSec !== null && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleClearLineTime(idx);
+                              }}
+                              className="text-xs text-gray-400 hover:text-red-600 px-1"
+                              title="Сбросить таймкод"
+                            >
+                              ✕
+                            </button>
+                          )}
+                        </div>
                       </div>
-                      {canEdit && line.timeSec !== null && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleClearLineTime(idx);
+
+                      {isExpanded && line.timeSec !== null && (
+                        <LineWordTimeline
+                          line={line}
+                          lineIndex={idx}
+                          nextLineStart={nextLineStart}
+                          hasNextLine={idx + 1 < lines.length}
+                          currentPlaySec={currentPlaySec}
+                          isAudioPlaying={isAudioPlaying}
+                          canEdit={canEdit}
+                          onChangeLine={(updatedLine) => {
+                            setLines((prev) =>
+                              prev.map((item, i) => (i === idx ? updatedLine : item))
+                            );
                           }}
-                          className="text-xs text-gray-400 hover:text-red-600 px-1"
-                          title="Сбросить таймкод"
-                        >
-                          ✕
-                        </button>
+                          onSplitNextLine={(cutSec) => {
+                            setLines((prev) =>
+                              prev.map((item, i) => {
+                                if (i === idx) {
+                                  const trimmedWords = item.words.map((w) => ({
+                                    ...w,
+                                    timeSec: Math.min(w.timeSec, Math.max(item.timeSec ?? 0, cutSec - 0.02)),
+                                    endSec: w.endSec !== undefined ? Math.min(w.endSec, cutSec) : undefined,
+                                  }));
+                                  return { ...item, endSec: cutSec, words: trimmedWords };
+                                }
+                                if (i === idx + 1) {
+                                  const delta = item.timeSec !== null ? cutSec - item.timeSec : 0;
+                                  const shiftedWords = item.words.map((w) => ({
+                                    ...w,
+                                    timeSec: Math.max(cutSec, Math.round((w.timeSec + delta) * 100) / 100),
+                                    endSec:
+                                      w.endSec !== undefined
+                                        ? Math.max(cutSec + 0.01, Math.round((w.endSec + delta) * 100) / 100)
+                                        : undefined,
+                                  }));
+                                  return {
+                                    ...item,
+                                    timeSec: cutSec,
+                                    endSec:
+                                      item.endSec !== undefined && item.endSec !== null
+                                        ? Math.max(cutSec + 0.2, Math.round((item.endSec + delta) * 100) / 100)
+                                        : cutSec + 2.5,
+                                    words: shiftedWords,
+                                  };
+                                }
+                                return item;
+                              })
+                            );
+                          }}
+                          onSeek={(sec) => {
+                            if (audioRef.current) {
+                              audioRef.current.currentTime = sec;
+                              setCurrentPlaySec(sec);
+                            }
+                          }}
+                          onTogglePlay={togglePlayPause}
+                        />
                       )}
                     </div>
                   );
@@ -679,7 +1006,15 @@ export default function VoiceKaraokeEditor({
             )}
 
             {canEdit && lines.length > 0 && (
-              <div className="flex justify-end">
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={handleCancelChanges}
+                  disabled={savingLrc}
+                  className="btn-secondary"
+                >
+                  ↩ Отменить
+                </button>
                 <button
                   type="button"
                   onClick={handleSaveSynchronizedLyrics}

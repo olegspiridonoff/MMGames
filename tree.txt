@@ -2,6 +2,7 @@
 .gitignore
 README.md
 database/migration_001.sql
+database/migration_002.sql
 database/schema.sql
 database/seed.sql
 index.html
@@ -74,6 +75,7 @@ src/shared/types/quiz.ts
 src/shared/types/theme.ts
 src/shared/types/voice.ts
 src/shared/utils/api.ts
+src/shared/utils/lrcParser.ts
 src/shared/utils/wavEncoder.ts
 src/styles/globals.css
 src/styles/print.css
@@ -85,8 +87,10 @@ tsconfig.node.json
 vite.config.js
 vite.config.ts
 workers/README.md
+workers/align_lyrics.py
 workers/cut_midi.py
 workers/requirements.txt
+workers/run_align.php
 workers/run_score_vocal.php
 workers/run_separate.php
 workers/score_vocal.py

@@ -10,17 +10,10 @@ import {
   VoicePerformance,
   VoiceGameState,
 } from '../../shared/types/voice';
+import VoiceTrackPickerModal, {
+  VoiceTrackItem,
+} from '../components/Voice/VoiceTrackPickerModal';
 
-interface TrackOption {
-  id: number;
-  title: string;
-  artist: string;
-  minus_path: string | null;
-  full_track_path: string | null;
-  video_clip_path: string | null;
-  midi_full_path: string | null;
-  subtitle_path: string | null;
-}
 
 const DEFAULT_CONFIG: VoiceSessionConfig = {
   ai_weight: 1.0,
@@ -35,7 +28,8 @@ export default function VoiceShowBuilderPage() {
   const [sessions, setSessions] = useState<VoiceSession[]>([]);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [currentSession, setCurrentSession] = useState<VoiceSession | null>(null);
-  const [tracks, setTracks] = useState<TrackOption[]>([]);
+  const [tracks, setTracks] = useState<VoiceTrackItem[]>([]);
+  const [isTrackPickerOpen, setIsTrackPickerOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [launching, setLaunching] = useState(false);
@@ -67,7 +61,7 @@ export default function VoiceShowBuilderPage() {
       setLoading(true);
       const [sessionsRes, tracksRes] = await Promise.all([
         api.get<VoiceSession[]>('/voice-sessions'),
-        api.get<TrackOption[]>('/music-tracks?per_page=500'),
+        api.get<VoiceTrackItem[]>('/music-tracks?voice_ready=1&per_page=1000'),
       ]);
       const list = Array.isArray(sessionsRes.data) ? sessionsRes.data : [];
       setSessions(list);
@@ -578,22 +572,41 @@ export default function VoiceShowBuilderPage() {
                   </div>
                   <div>
                     <label className="block text-xs font-medium text-gray-700 mb-1">
-                      Песня из фонотеки
+                      Песня для исполнения
                     </label>
-                    <select
-                      value={newTrackId}
-                      onChange={(e) => setNewTrackId(Number(e.target.value))}
-                      className="input w-full"
-                    >
-                      {tracks.map((t) => (
-                        <option key={t.id} value={t.id}>
-                          {t.artist} — {t.title}{' '}
-                          {t.minus_path ? '[Минус]' : t.full_track_path ? '[Плюс]' : ''}{' '}
-                          {t.midi_full_path ? '[MIDI]' : ''}
-                        </option>
-                      ))}
-                    </select>
+                    {(() => {
+                      const chosen = tracks.find((t) => t.id === newTrackId);
+                      return (
+                        <div className="flex items-center justify-between gap-2 p-2 rounded-lg border bg-gray-50">
+                          <div className="min-w-0">
+                            {chosen ? (
+                              <>
+                                <div className="text-sm font-semibold text-gray-900 truncate">
+                                  {chosen.artist} — {chosen.title}
+                                </div>
+                                <div className="text-[11px] text-gray-500">
+                                  {chosen.video_clip_path ? '🎬 Видео ' : ''}
+                                  {chosen.minus_path ? '🎶 Минус ' : ''}
+                                  {chosen.midi_full_path ? '🎹 MIDI ' : ''}
+                                  {chosen.subtitle_path ? '📜 Суфлёр' : ''}
+                                </div>
+                              </>
+                            ) : (
+                              <span className="text-xs text-gray-400">Песня не выбрана</span>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setIsTrackPickerOpen(true)}
+                            className="btn-secondary btn-sm shrink-0"
+                          >
+                            🎵 Выбрать песню
+                          </button>
+                        </div>
+                      );
+                    })()}
                   </div>
+
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-gray-700 mb-1">
@@ -750,6 +763,14 @@ export default function VoiceShowBuilderPage() {
           </div>
         </div>
       )}
+        <VoiceTrackPickerModal
+        isOpen={isTrackPickerOpen}
+        tracks={tracks}
+        selectedTrackId={newTrackId}
+        onSelect={(track) => setNewTrackId(track.id)}
+        onClose={() => setIsTrackPickerOpen(false)}
+      />
+
     </div>
   );
 }
