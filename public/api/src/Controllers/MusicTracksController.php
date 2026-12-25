@@ -1036,6 +1036,44 @@ class MusicTracksController
         Response::success($data);
     }
 
+    /**
+     * POST /api/v1/music-tracks/{id}/search-lrclib
+     * Поиск субтитров (.lrc) или текста песни в открытой базе LRCLIB.
+     */
+    public function searchLrclib(Request $request, int $id): void
+    {
+        $db = Database::getInstance();
+        $track = $db->fetch('SELECT * FROM music_tracks WHERE id = :id', [':id' => $id]);
+        if (!$track) {
+            Response::notFound('Music track not found');
+            return;
+        }
+
+        if (!$this->canModifyTrack($this->getAuthContext($request), $track)) {
+            Response::error('Нет прав на изменение этого трека', 403);
+            return;
+        }
+
+        $query = trim((string) $request->input('query', ''));
+        if ($query === '') {
+            $artist = trim((string) ($track['artist'] ?? ''));
+            $title = trim((string) ($track['title'] ?? ''));
+            $query = trim($artist . ($artist !== '' && $title !== '' ? ' - ' : '') . $title);
+        }
+
+        if ($query === '') {
+            Response::error('Укажите исполнителя и название трека для поиска', 422);
+            return;
+        }
+
+        try {
+            $runner = new WorkerRunner();
+            $data = $runner->searchLrclib($query);
+            Response::success($data);
+        } catch (\Throwable $e) {
+            Response::error($e->getMessage(), 500);
+        }
+    }
 
 
     // ============================================================

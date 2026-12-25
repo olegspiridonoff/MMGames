@@ -53,6 +53,16 @@ export function parseEnhancedLrc(raw: string | null | undefined): LrcLine[] {
       const body = lineMatch ? lineMatch[4].trim() : line.trim();
       if (!body) return null;
 
+      let explicitEndSec: number | null = null;
+      const trailingTagMatch = body.match(/<(\d{1,3}):(\d{2})(?:[.,](\d{1,3}))?>\s*$/);
+      if (trailingTagMatch) {
+        explicitEndSec = parseTagTime(
+          trailingTagMatch[1],
+          trailingTagMatch[2],
+          trailingTagMatch[3]
+        );
+      }
+
       const wordRegex = /<(\d{1,3}):(\d{2})(?:[.,](\d{1,3}))?>\s*([^<]+)/g;
       const words: LrcWord[] = [];
       let wMatch: RegExpExecArray | null;
@@ -71,15 +81,23 @@ export function parseEnhancedLrc(raw: string | null | undefined): LrcLine[] {
           ? words.map((w) => w.text).join(' ')
           : body.replace(/<\d{1,3}:\d{2}(?:[.,]\d{1,3})?>/g, '').trim();
 
+      const resolvedStart = timeSec ?? (words[0]?.timeSec ?? null);
+      if (
+        explicitEndSec !== null &&
+        resolvedStart !== null &&
+        explicitEndSec <= resolvedStart + 0.05
+      ) {
+        explicitEndSec = null;
+      }
+
       return {
-        timeSec: timeSec ?? (words[0]?.timeSec ?? null),
+        timeSec: resolvedStart,
+        endSec: explicitEndSec,
         text: plainText,
         words,
       };
     })
     .filter((item): item is LrcLine => item !== null && item.text.length > 0);
-
-  // Вычисляем дефолтные endSec для слов и строк по следующему элементу
   for (let i = 0; i < parsed.length; i++) {
     const line = parsed[i];
     const nextLineStart =
@@ -125,9 +143,22 @@ export function serializeEnhancedLrc(lines: LrcLine[]): string {
     .map((l) => {
       if (l.words && l.words.length > 0 && l.timeSec !== null) {
         const wordsPart = l.words.map((w) => `${formatWordTag(w.timeSec)}${w.text}`).join(' ');
-        return `${formatLrcTag(l.timeSec)} ${wordsPart}`;
+        const lastW = l.words[l.words.length - 1];
+        const resolvedEnd = l.endSec ?? lastW.endSec;
+        const endPart =
+          resolvedEnd !== undefined && resolvedEnd !== null && resolvedEnd > lastW.timeSec + 0.02
+            ? ` ${formatWordTag(resolvedEnd)}`
+            : '';
+        return `${formatLrcTag(l.timeSec)} ${wordsPart}${endPart}`;
       }
-      return l.timeSec !== null ? `${formatLrcTag(l.timeSec)} ${l.text}` : l.text;
+      if (l.timeSec !== null) {
+        const endPart =
+          l.endSec !== undefined && l.endSec !== null && l.endSec > l.timeSec + 0.05
+            ? ` ${formatWordTag(l.endSec)}`
+            : '';
+        return `${formatLrcTag(l.timeSec)} ${l.text}${endPart}`;
+      }
+      return l.text;
     })
     .join('\n');
 }

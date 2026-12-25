@@ -283,6 +283,30 @@ class WorkerRunner
         return $result['data'];
     }
 
+    /**
+     * Запустить fetch_lrclib.py — поиск субтитров (LRC / текста) в базе LRCLIB.
+     */
+    public function searchLrclib(string $query): array
+    {
+        $script = $this->workersPath . DIRECTORY_SEPARATOR . 'fetch_lrclib.py';
+        if (!file_exists($script)) {
+            throw new \RuntimeException("Worker script not found: {$script}");
+        }
+
+        $uploadBase = rtrim((string) (getenv('UPLOAD_PATH') ?: sys_get_temp_dir()), '\\/');
+        $cacheDir = $uploadBase . DIRECTORY_SEPARATOR . 'py_cache';
+
+        $result = $this->execute($script, [
+            '--query', $query,
+            '--cache-dir', $cacheDir,
+        ]);
+
+        if (!$result['success']) {
+            throw new \RuntimeException($result['error'] ?? 'LRCLIB search failed');
+        }
+
+        return $result['data'] ?? ['found' => false, 'lrc' => '', 'is_synced' => false];
+    }
 
 
 

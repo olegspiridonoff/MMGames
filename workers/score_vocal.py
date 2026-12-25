@@ -3,10 +3,11 @@ import json
 import os
 import sys
 import wave
-from typing import List, Tuple, Optional
+from typing import List, Tuple
 
 try:
     import numpy as np
+    import librosa
     import pretty_midi
 except ImportError as e:
     print(json.dumps({
@@ -17,36 +18,44 @@ except ImportError as e:
     sys.exit(10)
 
 
-def extract_vocal_pitch(wav_path: str, sample_rate: int = 22050) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+def load_mono_audio(audio_path: str, sample_rate: int = 22050) -> np.ndarray:
+    """Загрузить аудиофайл (.wav, .mp3 и др.) в моно float32 с заданной частотой."""
+    ext = os.path.splitext(audio_path)[1].lower()
+    if ext == '.wav':
+        with wave.open(audio_path, 'rb') as wf:
+            num_channels = wf.getnchannels()
+            sampwidth = wf.getsampwidth()
+            sr = wf.getframerate()
+            raw_bytes = wf.readframes(wf.getnframes())
+
+        if sampwidth == 2:
+            data = np.frombuffer(raw_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+        elif sampwidth == 4:
+            data = np.frombuffer(raw_bytes, dtype=np.int32).astype(np.float32) / 2147483648.0
+        elif sampwidth == 1:
+            data = (np.frombuffer(raw_bytes, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
+        else:
+            raise ValueError(f'Unsupported WAV sample width: {sampwidth}')
+
+        y = np.mean(data.reshape(-1, num_channels), axis=1) if num_channels > 1 else data
+        if sr != sample_rate and len(y) > 1:
+            new_len = int(round(len(y) * float(sample_rate) / float(sr)))
+            x_old = np.linspace(0.0, 1.0, len(y), endpoint=False)
+            x_new = np.linspace(0.0, 1.0, new_len, endpoint=False)
+            y = np.interp(x_new, x_old, y).astype(np.float32)
+        return y.astype(np.float32)
+
+    y, _ = librosa.load(audio_path, sr=sample_rate, mono=True)
+    return y.astype(np.float32)
+
+
+
+def extract_vocal_pitch(audio_path: str, sample_rate: int = 22050) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
-    Извлечь F0 (основной тон) из вокальной записи с помощью алгоритма YIN на чистом numpy + wave.
+    Извлечь F0 (основной тон) из вокальной записи (.wav/.mp3) с помощью алгоритма YIN.
     """
-    with wave.open(wav_path, 'rb') as wf:
-        num_channels = wf.getnchannels()
-        sampwidth = wf.getsampwidth()
-        sr = wf.getframerate()
-        raw_bytes = wf.readframes(wf.getnframes())
-
-    if sampwidth == 2:
-        data = np.frombuffer(raw_bytes, dtype=np.int16).astype(np.float32) / 32768.0
-    elif sampwidth == 4:
-        data = np.frombuffer(raw_bytes, dtype=np.int32).astype(np.float32) / 2147483648.0
-    elif sampwidth == 1:
-        data = (np.frombuffer(raw_bytes, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
-    else:
-        raise ValueError(f'Unsupported WAV sample width: {sampwidth}')
-
-    if num_channels > 1:
-        y = np.mean(data.reshape(-1, num_channels), axis=1)
-    else:
-        y = data
-
-    if sr != sample_rate and len(y) > 1:
-        new_len = int(round(len(y) * float(sample_rate) / float(sr)))
-        x_old = np.linspace(0.0, 1.0, len(y), endpoint=False)
-        x_new = np.linspace(0.0, 1.0, new_len, endpoint=False)
-        y = np.interp(x_new, x_old, y).astype(np.float32)
-        sr = sample_rate
+    y = load_mono_audio(audio_path, sample_rate)
+    sr = sample_rate
 
     if len(y) < 2048:
         return np.array([]), np.array([]), np.array([])
@@ -162,6 +171,31 @@ def extract_reference_melody(midi_path: str) -> List[Tuple[float, float, float]]
     
     return melody
 
+def extract_reference_from_acappella(acappella_path: str, sample_rate: int = 22050) -> List[Tuple[float, float, float]]:
+    """
+    Извлечь эталонную вокальную мелодию напрямую из а-капеллы (.mp3/.wav).
+    Возвращает список (start_time, end_time, midi_note) по вокализованным сегментам.
+    """
+    ref_f0, ref_voiced, ref_times = extract_vocal_pitch(acappella_path, sample_rate)
+    if len(ref_f0) == 0:
+        raise ValueError("Не удалось извлечь вокальную линию из эталонной а-капеллы")
+
+    hop_sec = 512.0 / float(sample_rate)
+    melody: List[Tuple[float, float, float]] = []
+
+    for f_hz, v_prob, t_sec in zip(ref_f0, ref_voiced, ref_times):
+        if v_prob > 0.45 and f_hz > 0:
+            note = hz_to_midi_note(float(f_hz))
+            if note > 0:
+                s_t = max(0.0, float(t_sec) - hop_sec * 0.5)
+                e_t = float(t_sec) + hop_sec * 0.5
+                melody.append((s_t, e_t, note))
+
+    if len(melody) < 5:
+        raise ValueError("В эталонной а-капелле слишком мало вокализованных участков")
+
+    return melody
+
 
 def align_vocal_to_reference(
     vocal_f0: np.ndarray,
@@ -211,28 +245,38 @@ def align_vocal_to_reference(
 
     # Подбираем оптимальный сдвиг задержки в диапазоне [-2.0, +2.0] сек с шагом 0.1 сек
     best_offset = 0.0
-    best_score_hint = -1.0
+    best_score_hint = -1
     sample_step = max(1, len(raw_times) // 250)
     sub_times = raw_times[::sample_step]
     sub_notes = raw_notes[::sample_step]
+    ref_mids = (ref_starts + ref_ends) * 0.5
 
     for cand_offset in np.arange(-2.0, 2.05, 0.1):
         shifted = sub_times + cand_offset
-        hits = 0
-        for t, note in zip(shifted, sub_notes):
-            in_note = np.where((ref_starts - 0.25 <= t) & (t <= ref_ends + 0.25))[0]
-            if len(in_note) > 0:
-                diffs = np.abs(note - ref_pitches[in_note])
-                if octave_invariant:
-                    diffs = np.minimum(diffs, np.minimum(
-                        np.abs(note - (ref_pitches[in_note] + 12.0)),
-                        np.abs(note - (ref_pitches[in_note] - 12.0))
-                    ))
-                if float(np.min(diffs)) <= 1.5:
-                    hits += 1
+        idxs = np.clip(np.searchsorted(ref_mids, shifted), 0, len(ref_mids) - 1)
+        prev_idxs = np.clip(idxs - 1, 0, len(ref_mids) - 1)
+
+        d_cur = np.maximum(0.0, np.maximum(ref_starts[idxs] - shifted, shifted - ref_ends[idxs]))
+        d_prev = np.maximum(0.0, np.maximum(ref_starts[prev_idxs] - shifted, shifted - ref_ends[prev_idxs]))
+        use_prev = d_prev < d_cur
+        best_idx = np.where(use_prev, prev_idxs, idxs)
+        min_d = np.where(use_prev, d_prev, d_cur)
+
+        valid_mask = min_d <= 0.25
+        if not np.any(valid_mask):
+            continue
+
+        diffs = np.abs(sub_notes[valid_mask] - ref_pitches[best_idx[valid_mask]])
+        if octave_invariant:
+            diffs = np.minimum(diffs, np.minimum(
+                np.abs(sub_notes[valid_mask] - (ref_pitches[best_idx[valid_mask]] + 12.0)),
+                np.abs(sub_notes[valid_mask] - (ref_pitches[best_idx[valid_mask]] - 12.0)),
+            ))
+        hits = int(np.sum(diffs <= 1.5))
         if hits > best_score_hint:
             best_score_hint = hits
             best_offset = float(cand_offset)
+
 
     aligned_times = raw_times + best_offset
 
@@ -466,11 +510,16 @@ def main():
         sys.exit(2)
     
     try:
-        # Извлекаем питч вокала
+        # Извлекаем питч вокала участника
         vocal_f0, vocal_voiced, vocal_times = extract_vocal_pitch(args.vocal, args.sample_rate)
-        
-        # Извлекаем эталонную мелодию
-        reference_melody = extract_reference_melody(args.reference)
+
+        # Извлекаем эталонную мелодию из а-капеллы (.mp3/.wav) или из MIDI (.mid/.midi)
+        ref_ext = os.path.splitext(args.reference)[1].lower()
+        if ref_ext in ('.mid', '.midi', '.kar'):
+            reference_melody = extract_reference_melody(args.reference)
+        else:
+            reference_melody = extract_reference_from_acappella(args.reference, args.sample_rate)
+
         
         # Выравниваем и рассчитываем метрики
         metrics = align_vocal_to_reference(

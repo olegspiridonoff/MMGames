@@ -132,6 +132,8 @@ $router->group('/api/v1', function (Router $router) {
     $router->get('/music-tracks/{id}/separate-status', [MusicTracksController::class, 'separateStatus']);
     $router->post('/music-tracks/{id}/align-lyrics', [MusicTracksController::class, 'alignLyrics']);
     $router->get('/music-tracks/{id}/align-status', [MusicTracksController::class, 'alignStatus']);
+    $router->post('/music-tracks/{id}/search-lrclib', [MusicTracksController::class, 'searchLrclib']);
+
 
     // ---------- Фильмы ----------
     $router->get('/movies', [MoviesController::class, 'index']);

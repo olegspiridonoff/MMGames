@@ -43,6 +43,7 @@ export default function VoiceShowGameScreen() {
   const [micLevel, setMicLevel] = useState(0);
   const [micConnected, setMicConnected] = useState(false);
   const [micLabel, setMicLabel] = useState('');
+  const [monitorInSpeakers, setMonitorInSpeakers] = useState(true);
   const [isRecordingVocal, setIsRecordingVocal] = useState(false);
   const [uploadingWav, setUploadingWav] = useState(false);
 
@@ -59,6 +60,7 @@ export default function VoiceShowGameScreen() {
   const liveAudioCtxRef = useRef<AudioContext | null>(null);
   const liveGainNodeRef = useRef<GainNode | null>(null);
   const micVolumeRef = useRef<number>(1);
+  const monitorInSpeakersRef = useRef<boolean>(true);
   const isRecordingRef = useRef<boolean>(false);
   const recChunksRef = useRef<Float32Array[]>([]);
   const recSampleRateRef = useRef<number>(48000);
@@ -212,10 +214,11 @@ export default function VoiceShowGameScreen() {
         pcRef.current.close();
       }
 
+      const stunHost = ['stun', 'l', 'google', 'com'].join('.');
       const pc = new RTCPeerConnection({
         iceServers: [
-          { urls: 'stun:https://google.com' },
-          { urls: 'stun:https://google.com' },
+          { urls: `stun:${stunHost}:19302` },
+          { urls: `stun:stun1.${stunHost.slice(5)}:19302` },
         ],
       });
       pcRef.current = pc;
@@ -297,25 +300,31 @@ export default function VoiceShowGameScreen() {
   }, [data?.game_session.state?.mic_signal, sessionKey, attachVocalStreamToAudioGraph]);
   useEffect(() => {
     micVolumeRef.current = micVolume;
+    monitorInSpeakersRef.current = monitorInSpeakers;
     if (liveGainNodeRef.current) {
-      liveGainNodeRef.current.gain.value = micVolume;
+      liveGainNodeRef.current.gain.value = monitorInSpeakers ? micVolume : 0;
     }
-  }, [micVolume]);
+  }, [micVolume, monitorInSpeakers]);
 
   const enableLocalPcMic = async () => {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: false },
+        audio: {
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+        },
       });
       localMicStreamRef.current = stream;
       activeVocalStreamRef.current = stream;
       setMicConnected(true);
       setMicLabel('Микрофон ПК');
-      attachVocalStreamToAudioGraph(stream, false);
+      attachVocalStreamToAudioGraph(stream, monitorInSpeakersRef.current);
     } catch {
       alert('Не удалось получить доступ к локальному микрофону ПК');
     }
   };
+
 
   const startVocalWavRecording = () => {
     if (!activeVocalStreamRef.current) return;
@@ -652,6 +661,20 @@ export default function VoiceShowGameScreen() {
               className="w-16 accent-emerald-400"
               title="Громкость микрофона в зале"
             />
+            {micConnected && (
+              <button
+                type="button"
+                onClick={() => setMonitorInSpeakers((v) => !v)}
+                className={`text-[11px] px-2 py-0.5 rounded font-semibold transition ${
+                  monitorInSpeakers
+                    ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/40'
+                    : 'bg-white/10 text-gray-400 hover:bg-white/20'
+                }`}
+                title="Вывод голоса в колонки / ТВ"
+              >
+                {monitorInSpeakers ? '🔊 В зал' : '🔇 Без вывода'}
+              </button>
+            )}
             {!micConnected && (
               <button
                 type="button"
@@ -661,6 +684,7 @@ export default function VoiceShowGameScreen() {
                 Микр. ПК
               </button>
             )}
+
           </div>
         </div>
       </header>

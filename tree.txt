@@ -43,7 +43,9 @@ src/App.tsx
 src/admin/components/Layout/AdminLayout.tsx
 src/admin/components/Layout/Header.tsx
 src/admin/components/Layout/Sidebar.tsx
+src/admin/components/Music/LineWordTimeline.tsx
 src/admin/components/Music/VoiceKaraokeEditor.tsx
+src/admin/components/Voice/VoiceTrackPickerModal.tsx
 src/admin/hooks/useAuth.ts
 src/admin/pages/Dashboard.tsx
 src/admin/pages/LoginPage.tsx

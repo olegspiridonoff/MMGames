@@ -29,7 +29,9 @@ try {
         $projectRoot = 'C:\\inetpub\\wwwroot\\mmgames';
     }
 
-    $apiBasePath = $projectRoot . DIRECTORY_SEPARATOR . 'public' . DIRECTORY_SEPARATOR . 'api';
+    $apiBasePath = is_dir($projectRoot . DIRECTORY_SEPARATOR . 'dist' . DIRECTORY_SEPARATOR . 'api')
+        ? $projectRoot . DIRECTORY_SEPARATOR . 'dist' . DIRECTORY_SEPARATOR . 'api'
+        : $projectRoot . DIRECTORY_SEPARATOR . 'public' . DIRECTORY_SEPARATOR . 'api';
 
     if (!defined('API_BASE_PATH')) {
         define('API_BASE_PATH', $apiBasePath);
@@ -66,32 +68,41 @@ try {
     $aiDetails = null;
     $newStatus = 'scored';
     $vocalPath = null;
-
     try {
         $track = $db->fetch(
-            'SELECT midi_full_path FROM music_tracks WHERE id = :id',
+            'SELECT vocals_path, midi_full_path FROM music_tracks WHERE id = :id',
             [':id' => $performance['music_track_id']]
         );
 
-        if ($track && !empty($track['midi_full_path'])) {
-            $midiPath = $uploader->urlToPath($track['midi_full_path']);
-            $vocalPath = $uploader->urlToPath($performance['recorded_audio_path']);
-            $log("Paths: midi={$midiPath}, vocal={$vocalPath}");
+        $refRelPath = '';
+        $refLabel = '';
+        if ($track && !empty($track['vocals_path'])) {
+            $refRelPath = (string) $track['vocals_path'];
+            $refLabel = 'а-капелла';
+        } elseif ($track && !empty($track['midi_full_path'])) {
+            $refRelPath = (string) $track['midi_full_path'];
+            $refLabel = 'MIDI';
+        }
 
-            if ($midiPath && $vocalPath && file_exists($midiPath) && file_exists($vocalPath)) {
+        if ($refRelPath !== '') {
+            $refPath = $uploader->urlToPath($refRelPath);
+            $vocalPath = $uploader->urlToPath($performance['recorded_audio_path']);
+            $log("Paths ({$refLabel}): ref={$refPath}, vocal={$vocalPath}");
+
+            if ($refPath && $vocalPath && file_exists($refPath) && file_exists($vocalPath)) {
                 $runner = new \App\Core\WorkerRunner();
-                $scoreResult = $runner->scoreVocal($midiPath, $vocalPath);
+                $scoreResult = $runner->scoreVocal($refPath, $vocalPath);
                 $aiScore = $scoreResult['score'] ?? null;
                 $aiDetails = $scoreResult['details'] ?? null;
                 $log('Scored OK: score=' . json_encode($aiScore));
             } else {
                 $newStatus = 'error';
-                $aiDetails = ['error' => "Файл не найден на диске (MIDI: {$midiPath}, WAV: {$vocalPath})"];
+                $aiDetails = ['error' => "Файл не найден на диске ({$refLabel}: {$refPath}, WAV: {$vocalPath})"];
                 $log($aiDetails['error']);
             }
         } else {
             $newStatus = 'error';
-            $aiDetails = ['error' => 'У трека не загружен эталонный MIDI-файл'];
+            $aiDetails = ['error' => 'У трека нет ни эталонной а-капеллы, ни MIDI-файла'];
             $log($aiDetails['error']);
         }
     } catch (\Throwable $e) {
@@ -112,7 +123,6 @@ try {
 
     $totalScore = round(((float) ($aiScore ?? 0)) * $aiWeight + $juryTotal * $juryWeight, 2);
 
-    // Удаляем временный WAV после успешной оценки, чтобы не засорять диск
     $recordedPathToSave = $performance['recorded_audio_path'];
     if ($newStatus === 'scored' && $vocalPath && file_exists($vocalPath)) {
         if (@unlink($vocalPath)) {

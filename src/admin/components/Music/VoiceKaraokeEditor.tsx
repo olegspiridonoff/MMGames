@@ -50,6 +50,9 @@ export default function VoiceKaraokeEditor({
   const [uploadingVideo, setUploadingVideo] = useState(false);
   const [separating, setSeparating] = useState(false);
   const [aligning, setAligning] = useState(false);
+  const [showLrclibModal, setShowLrclibModal] = useState(false);
+  const [lrclibQuery, setLrclibQuery] = useState('');
+  const [searchingLrclib, setSearchingLrclib] = useState(false);
   const [extractedVocalsUrl, setExtractedVocalsUrl] = useState<string | null>(null);
 
   const [generatingMidi, setGeneratingMidi] = useState(false);
@@ -239,6 +242,60 @@ export default function VoiceKaraokeEditor({
       setAligning(false);
     }
   };
+  
+    const openLrclibSearch = () => {
+    const defaultQ = [trackArtist, trackTitle].filter(Boolean).join(' - ');
+    setLrclibQuery(defaultQ);
+    setShowLrclibModal(true);
+  };
+
+  const handleSearchLrclib = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const q = lrclibQuery.trim();
+    if (!q) return;
+
+    setSearchingLrclib(true);
+    try {
+      const res = await api.post<{
+        found: boolean;
+        lrc: string;
+        is_synced: boolean;
+      }>(`/music-tracks/${trackId}/search-lrclib`, { query: q });
+
+      const payload = res.data;
+      if (!payload || !payload.found || !payload.lrc) {
+        alert(`По запросу «${q}» субтитры в LRCLIB не найдены. Попробуйте изменить написание исполнителя или названия.`);
+        return;
+      }
+
+      const hasExisting = lines.length > 0 || rawDraft.trim() !== '';
+      if (
+        hasExisting &&
+        !confirm('Заменить текущий текст в редакторе найденными субтитрами из LRCLIB?')
+      ) {
+        return;
+      }
+
+      setRawDraft(payload.lrc);
+      setLines(parseEnhancedLrc(payload.lrc));
+      setRawTextMode(false);
+      setActiveCursor(0);
+      setExpandedTimelineIdx(null);
+      setShowLrclibModal(false);
+
+      alert(
+        payload.is_synced
+          ? 'Готово! Синхронизированные субтитры (.lrc) загружены в редактор. При необходимости нажмите «Синхронизировать слова по а-капелле», чтобы разбить строки по словам.'
+          : 'Найден обычный текст песни (без таймкодов) и загружен в редактор. Нажмите «Синхронизировать слова по а-капелле», чтобы расставить таймкоды.'
+      );
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : 'Ошибка поиска субтитров в LRCLIB');
+    } finally {
+      setSearchingLrclib(false);
+    }
+  };
+
+  
   const handleGenerateMidiFromVocals = async () => {
     if (!effectiveVocalsUrl) return;
     setGeneratingMidi(true);
@@ -664,6 +721,13 @@ export default function VoiceKaraokeEditor({
 
           {canEdit && (
             <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={openLrclibSearch}
+                className="btn-secondary btn-sm"
+              >
+                🔍 Найти субтитры в LRCLIB
+              </button>
               {(effectiveVocalsUrl || fullTrackPath) && (
                 <div className="inline-flex items-center gap-1.5">
                   <select
@@ -698,6 +762,39 @@ export default function VoiceKaraokeEditor({
                   onChange={handleUploadSubtitleFile}
                 />
               </label>
+			          {canEdit && showLrclibModal && (
+          <form
+            onSubmit={handleSearchLrclib}
+            className="p-3 rounded-lg bg-indigo-50 border border-indigo-200 flex flex-wrap items-center gap-2"
+          >
+            <span className="text-xs font-semibold text-indigo-950">
+              Поиск в базе LRCLIB:
+            </span>
+            <input
+              type="text"
+              value={lrclibQuery}
+              onChange={(e) => setLrclibQuery(e.target.value)}
+              placeholder="Исполнитель - Название песни"
+              className="input py-1.5 px-3 text-sm flex-1 min-w-[220px]"
+              autoFocus
+            />
+            <button
+              type="submit"
+              disabled={searchingLrclib || !lrclibQuery.trim()}
+              className="btn-primary btn-sm"
+            >
+              {searchingLrclib ? '⏳ Поиск...' : 'Найти и подставить'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowLrclibModal(false)}
+              className="btn-secondary btn-sm"
+            >
+              Закрыть
+            </button>
+          </form>
+        )}
+
               <button
                 type="button"
                 onClick={() => {

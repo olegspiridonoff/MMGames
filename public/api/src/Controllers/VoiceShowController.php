@@ -731,22 +731,34 @@ class VoiceShowController
                 }
 
                 if (!$launched) {
-                    $psArgList = sprintf(
-                        '"`"%s`" %d"',
-                        str_replace('"', '""', $scriptPath),
-                        $perfArg
-                    );
-                    $psCmd = sprintf(
-                        'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "Start-Process -FilePath \'%s\' -ArgumentList %s -WorkingDirectory \'%s\' -WindowStyle Hidden"',
-                        str_replace("'", "''", $phpBin),
-                        $psArgList,
-                        str_replace("'", "''", $workersPath)
-                    );
-                    $out = [];
-                    $code = 0;
-                    @exec($psCmd . ' 2>&1', $out, $code);
-                    $writeBootLog("PowerShell launch code={$code}, out=" . implode(' | ', $out));
-                    $launched = ($code === 0);
+                    try {
+                        $psScript = sprintf(
+                            "Start-Process -FilePath '%s' -ArgumentList @('%s','%d') -WorkingDirectory '%s' -WindowStyle Hidden -RedirectStandardOutput '%s' -RedirectStandardError '%s'",
+                            str_replace("'", "''", $phpBin),
+                            str_replace("'", "''", $scriptPath),
+                            $perfArg,
+                            str_replace("'", "''", $workersPath),
+                            str_replace("'", "''", $tempLog),
+                            str_replace("'", "''", $workersPath . DIRECTORY_SEPARATOR . 'score_vocal_err.log')
+                        );
+                        $encoded = base64_encode(mb_convert_encoding($psScript, 'UTF-16LE', 'UTF-8'));
+                        $proc = proc_open(
+                            ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $encoded],
+                            [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+                            $pipes,
+                            $workersPath
+                        );
+                        if (is_resource($proc)) {
+                            fclose($pipes[0]);
+                            fclose($pipes[1]);
+                            fclose($pipes[2]);
+                            proc_close($proc);
+                            $launched = true;
+                            $writeBootLog('Launched via PowerShell EncodedCommand');
+                        }
+                    } catch (\Throwable $e) {
+                        $writeBootLog('PowerShell launch error: ' . $e->getMessage());
+                    }
                 }
 
                 if (!$launched) {
@@ -835,7 +847,7 @@ class VoiceShowController
             $perf['ai_score_details'] = $perf['ai_score_details'] ? json_decode($perf['ai_score_details'], true) : null;
 
             $track = $db->fetch(
-                'SELECT id, title, artist, duration_seconds, full_track_path, minus_path, subtitle_path, video_clip_path, midi_full_path 
+                'SELECT id, title, artist, duration_seconds, full_track_path, minus_path, vocals_path, subtitle_path, video_clip_path, midi_full_path 
                  FROM music_tracks WHERE id = :id',
                 [':id' => $perf['music_track_id']]
             );
@@ -869,7 +881,7 @@ class VoiceShowController
         $perf['total_score'] = (float) ($perf['total_score'] ?? 0);
         $perf['ai_score_details'] = $perf['ai_score_details'] ? json_decode($perf['ai_score_details'], true) : null;
         $perf['track'] = $db->fetch(
-            'SELECT id, title, artist, duration_seconds, full_track_path, minus_path, subtitle_path, video_clip_path, midi_full_path 
+            'SELECT id, title, artist, duration_seconds, full_track_path, minus_path, vocals_path, subtitle_path, video_clip_path, midi_full_path 
              FROM music_tracks WHERE id = :id',
             [':id' => $perf['music_track_id']]
         ) ?: null;

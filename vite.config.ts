@@ -1,14 +1,62 @@
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+import tailwindcss from '@tailwindcss/vite';
 import path from 'path';
+import fs from 'fs';
+
+function deployBundlePlugin(): Plugin {
+  const rootDir = __dirname;
+  const distDir = path.resolve(rootDir, 'dist');
+
+  const copyFilteredDir = (src: string, dest: string, ignoreNames: string[]) => {
+    if (!fs.existsSync(src)) return;
+    fs.mkdirSync(dest, { recursive: true });
+
+    for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+      if (ignoreNames.includes(entry.name) || entry.name.endsWith('.log')) {
+        continue;
+      }
+      const srcPath = path.join(src, entry.name);
+      const destPath = path.join(dest, entry.name);
+
+      if (entry.isDirectory()) {
+        copyFilteredDir(srcPath, destPath, ignoreNames);
+      } else {
+        fs.copyFileSync(srcPath, destPath);
+      }
+    }
+  };
+
+  return {
+    name: 'deploy-bundle-plugin',
+    buildStart() {
+      if (fs.existsSync(distDir)) {
+        fs.rmSync(distDir, { recursive: true, force: true });
+      }
+    },
+    closeBundle() {
+      copyFilteredDir(
+        path.resolve(rootDir, 'public/api'),
+        path.resolve(distDir, 'public/api'),
+        ['web.config']
+      );
+
+      copyFilteredDir(
+        path.resolve(rootDir, 'workers'),
+        path.resolve(distDir, 'workers'),
+        ['models_cache', '__pycache__']
+      );
+    }
+  };
+}
 
 export default defineConfig({
-  plugins: [react()],
-  
-  // Сборка в public/ (Document Root IIS)
+  plugins: [react(), tailwindcss(), deployBundlePlugin()],
+  publicDir: false,
+
   build: {
-    outDir: 'public',
-    emptyOutDir: false, // Не удалять api/ и другие файлы
+    outDir: 'dist/public',
+    emptyOutDir: true,
     rollupOptions: {
       input: 'index.html',
       output: {
@@ -18,8 +66,7 @@ export default defineConfig({
       }
     }
   },
-  
-  // Прокси для dev-режима
+
   server: {
     port: 3000,
     proxy: {
@@ -33,8 +80,7 @@ export default defineConfig({
       }
     }
   },
-  
-  // Алиасы для импортов
+
   resolve: {
     alias: {
       '@': path.resolve(__dirname, './src'),
