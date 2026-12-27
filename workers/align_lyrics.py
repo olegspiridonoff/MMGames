@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
 align_lyrics.py — Пословная синхронизация текста песни по а-капелле через stable-ts.
-Поддерживает жёсткую привязку к строчным таймкодам [mm:ss.xx] (например, из LRCLIB)
-и глобальное выравнивание/транскрибацию.
+Поддерживает жёсткую привязку к строчным таймкодам [mm:ss.xx] (например, из LRCLIB),
+автоматический сдвиг для клиповых версий и глобальное выравнивание/транскрибацию.
 """
 
 import argparse
@@ -32,6 +32,28 @@ except ImportError as e:
     sys.exit(10)
 
 
+HALLUCINATION_PATTERNS = [
+    r'субтитры\s+(?:делал|создавал|подготовил|предоставлены)',
+    r'редактор\s+субтитров',
+    r'корректор\s+[а-яёa-z]+',
+    r'продолжение\s+следует',
+    r'подписывайтесь\s+на\s+канал',
+    r'спасибо\s+за\s+просмотр',
+    r'amara\.org',
+    r'subtitles\s+by',
+]
+
+
+def is_hallucination_line(text: str) -> bool:
+    low = text.strip().lower()
+    if not low:
+        return True
+    for pat in HALLUCINATION_PATTERNS:
+        if re.search(pat, low, flags=re.IGNORECASE):
+            return True
+    return False
+
+
 def format_lrc_time(sec: float) -> str:
     """Форматировать секунды в mm:ss.xx (сотые доли секунды)."""
     total_cs = max(0, int(round(sec * 100.0)))
@@ -46,8 +68,6 @@ def parse_lrc_tag_seconds(min_s: str, sec_s: str, frac_s: Optional[str]) -> floa
     secs = int(sec_s)
     ms_str = (frac_s or '0').ljust(3, '0')[:3]
     return mins * 60.0 + secs + int(ms_str) / 1000.0
-
-
 def parse_input_lines(raw_text: str) -> List[Dict]:
     """
     Разобрать входной текст, сохраняя строчные таймкоды [mm:ss.xx], если они есть.
@@ -62,7 +82,6 @@ def parse_input_lines(raw_text: str) -> List[Dict]:
             continue
         if re.match(r'^\d{2}:\d{2}:\d{2}[,.]\d{3}\s*-->', stripped):
             continue
-        # Пропускаем служебные LRC-метатеги вида [ar:...], [ti:...], [length:...]
         if re.match(r'^\[[a-zA-Z]+:[^\]]*\]$', stripped):
             continue
 
@@ -73,7 +92,6 @@ def parse_input_lines(raw_text: str) -> List[Dict]:
             time_sec = parse_lrc_tag_seconds(m.group(1), m.group(2), m.group(3))
             body = m.group(4).strip()
 
-        # Удаляем старые пословные теги <mm:ss.xx> и возможные дополнительные [mm:ss.xx]
         cleaned = re.sub(r'\[\d{1,3}:\d{2}(?:[.,]\d{1,3})?\]', '', body)
         cleaned = re.sub(r'<\d{1,3}:\d{2}(?:[.,]\d{1,3})?>', '', cleaned)
         cleaned = re.sub(r'\s+', ' ', cleaned).strip()
@@ -94,6 +112,30 @@ def detect_language(text: str, requested_lang: str) -> str:
     if latin_count > 0:
         return 'en'
     return 'ru'
+
+
+def detect_first_vocal_onset(vocals_path: str) -> Optional[float]:
+    """Определить первую секунду уверенного вступления вокала в а-капелле."""
+    sr = 16000
+    audio, _ = librosa.load(vocals_path, sr=sr, mono=True)
+    if len(audio) < sr:
+        return None
+    rms = librosa.feature.rms(y=audio, frame_length=2048, hop_length=512)[0]
+    peak = float(np.max(rms)) if len(rms) > 0 else 0.0
+    if peak < 1e-4:
+        return None
+    thresh = peak * 0.14
+    sustained_frames = int(0.35 * sr / 512)
+    run = 0
+    for idx, val in enumerate(rms):
+        if val >= thresh:
+            run += 1
+            if run >= sustained_frames:
+                onset_frame = max(0, idx - sustained_frames + 1)
+                return round((onset_frame * 512) / float(sr), 2)
+        else:
+            run = 0
+    return None
 
 
 def distribute_words_evenly(tokens: List[str], start_sec: float, end_sec: float) -> List[Tuple[str, float]]:
@@ -119,9 +161,9 @@ def find_vocal_end_sec(audio: np.ndarray, sr: int, start_sec: float, max_end_sec
     if peak < 1e-4:
         return round(min(max_end_sec, start_sec + 0.4), 2)
 
-    hop = int(0.02 * sr)   # шаг 20 мс
-    frame = int(0.05 * sr) # окно 50 мс
-    thresh = peak * 0.08   # 8% от пиковой амплитуды фразы
+    hop = int(0.02 * sr)
+    frame = int(0.05 * sr)
+    thresh = peak * 0.08
 
     last_active_idx = 0
     for pos in range(0, len(seg) - frame, hop):
@@ -221,10 +263,6 @@ def align_with_locked_lines(
         out_lines.append(f'[{format_lrc_time(line_start)}] {words_str} <{format_lrc_time(line_end)}>')
 
     return '\n'.join(out_lines).strip(), total_words
-
-
-
-
 def build_enhanced_lrc_from_aligned(result, original_lines: List[str]) -> Tuple[str, int]:
     """Собрать Enhanced LRC при глобальном выравнивании текста без строчных таймкодов."""
     all_words = []
@@ -275,6 +313,9 @@ def build_enhanced_lrc_from_transcribe(result) -> Tuple[str, int]:
     out_lines: List[str] = []
     total_words = 0
     for seg in result.segments:
+        seg_text = (getattr(seg, 'text', '') or '').strip()
+        if is_hallucination_line(seg_text):
+            continue
         items = []
         last_end = 0.0
         for w in getattr(seg, 'words', []) or []:
@@ -295,6 +336,7 @@ def build_enhanced_lrc_from_transcribe(result) -> Tuple[str, int]:
         raise RuntimeError('Whisper не распознал слова в а-капелле')
     return '\n'.join(out_lines).strip(), total_words
 
+
 def main() -> None:
     parser = argparse.ArgumentParser(description='Word-level lyrics alignment using stable-ts')
     parser.add_argument('--vocals', required=True, help='Path to vocals audio file (.mp3/.wav)')
@@ -303,6 +345,9 @@ def main() -> None:
     parser.add_argument('--model', default='base', help='Whisper model size: tiny, base, small, medium')
     parser.add_argument('--model-dir', default='', help='Directory to cache Whisper models')
     parser.add_argument('--language', default='auto', help='Language code (ru, en, auto)')
+    parser.add_argument('--first-line-start', default='', help='Optional explicit start time (sec) of the first line')
+    parser.add_argument('--auto-shift', action='store_true', help='Auto-shift LRC timestamps to vocal onset if needed')
+    parser.add_argument('--initial-prompt', default='', help='Optional prompt with artist/title for Whisper')
     args = parser.parse_args()
 
     if not os.path.exists(args.vocals):
@@ -321,6 +366,25 @@ def main() -> None:
         parsed_lines = parse_input_lines(raw_lyrics) if raw_lyrics.strip() else []
         timed_count = sum(1 for item in parsed_lines if item['time_sec'] is not None)
 
+        first_timed = next((item['time_sec'] for item in parsed_lines if item['time_sec'] is not None), None)
+        if first_timed is not None:
+            target_first: Optional[float] = None
+            if args.first_line_start.strip() != '':
+                try:
+                    target_first = max(0.0, float(args.first_line_start))
+                except ValueError:
+                    target_first = None
+            elif args.auto_shift:
+                onset = detect_first_vocal_onset(args.vocals)
+                if onset is not None and abs(onset - first_timed) >= 1.5:
+                    target_first = onset
+
+            if target_first is not None:
+                delta = target_first - first_timed
+                for item in parsed_lines:
+                    if item['time_sec'] is not None:
+                        item['time_sec'] = round(max(0.0, item['time_sec'] + delta), 2)
+
         with contextlib.redirect_stdout(sys.stderr):
             model = stable_whisper.load_model(args.model, device='cpu', download_root=download_root)
 
@@ -336,7 +400,10 @@ def main() -> None:
                 mode_used = 'align'
             else:
                 lang = None if args.language == 'auto' else args.language
-                transcribed = model.transcribe(args.vocals, language=lang, vad=False, word_timestamps=True)
+                transcribe_kwargs = {'language': lang, 'vad': False, 'word_timestamps': True}
+                if args.initial_prompt.strip():
+                    transcribe_kwargs['initial_prompt'] = args.initial_prompt.strip()
+                transcribed = model.transcribe(args.vocals, **transcribe_kwargs)
                 lrc_content, word_count = build_enhanced_lrc_from_transcribe(transcribed)
                 mode_used = 'transcribe'
 

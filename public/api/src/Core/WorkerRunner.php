@@ -243,7 +243,8 @@ class WorkerRunner
         string $outputLrcPath,
         string $lyricsText = '',
         string $modelSize = 'base',
-        string $language = 'auto'
+        string $language = 'auto',
+        array $options = []
     ): array {
         $script = $this->workersPath . DIRECTORY_SEPARATOR . 'align_lyrics.py';
         if (!file_exists($script)) {
@@ -260,6 +261,18 @@ class WorkerRunner
             '--model-dir', $modelDir,
             '--language', $language,
         ];
+
+        if (!empty($options['auto_shift'])) {
+            $args[] = '--auto-shift';
+        }
+        if (isset($options['first_line_start']) && $options['first_line_start'] !== '' && $options['first_line_start'] !== null) {
+            $args[] = '--first-line-start';
+            $args[] = (string) $options['first_line_start'];
+        }
+        if (!empty($options['initial_prompt'])) {
+            $args[] = '--initial-prompt';
+            $args[] = trim((string) $options['initial_prompt']);
+        }
 
         if (trim($lyricsText) !== '') {
             $textTmp = $outputLrcPath . '.src.txt';
@@ -282,6 +295,7 @@ class WorkerRunner
 
         return $result['data'];
     }
+
 
     /**
      * Запустить fetch_lrclib.py — поиск субтитров (LRC / текста) в базе LRCLIB.

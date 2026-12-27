@@ -47,6 +47,12 @@ export default function MusicTrackEditPage() {
   const [lottoStartSec, setLottoStartSec] = useState<string>('0');
   const [lottoUseSubtitles, setLottoUseSubtitles] = useState<boolean>(true);
   const [uploadingVideo, setUploadingVideo] = useState(false);
+  const [vkUrl, setVkUrl] = useState('');
+  const [ytdlpSort, setYtdlpSort] = useState('+res:720');
+  const [ytdlpOutput, setYtdlpOutput] = useState('%(title)s.%(ext)s');
+  const [vkFullPipeline, setVkFullPipeline] = useState(true);
+  const [importingVk, setImportingVk] = useState(false);
+  const [vkStatusText, setVkStatusText] = useState('');
   const audioPreviewRef = React.useRef<HTMLAudioElement | null>(null);
   const videoPreviewRef = React.useRef<HTMLVideoElement | null>(null);
 
@@ -89,6 +95,57 @@ export default function MusicTrackEditPage() {
         return i === idx ? { ...opt, is_correct: !opt.is_correct } : opt;
       })
     );
+  };
+  const handleImportVk = async () => {
+    if (!vkUrl.trim()) {
+      alert('Вставьте ссылку на видео из VK');
+      return;
+    }
+    setImportingVk(true);
+    setVkStatusText('Запуск скачивания из VK...');
+    try {
+      const startRes = await api.post<{ job_id: string }>(`/music-tracks/${id}/import-vk`, {
+        vk_url: vkUrl.trim(),
+        ytdlp_sort: ytdlpSort.trim(),
+        ytdlp_output: ytdlpOutput.trim(),
+        full_pipeline: vkFullPipeline,
+      });
+      const jobId = startRes.data?.job_id;
+      if (!jobId) throw new Error('Не получен ID задачи');
+
+      await new Promise<void>((resolve, reject) => {
+        const timer = setInterval(async () => {
+          try {
+            const stRes = await api.get<{
+              status: string;
+              step_label?: string;
+              error?: string;
+            }>(`/music-tracks/${id}/import-vk-status?job_id=${encodeURIComponent(jobId)}`);
+            const st = stRes.data;
+            if (st.step_label) setVkStatusText(st.step_label);
+            if (st.status === 'done') {
+              clearInterval(timer);
+              resolve();
+            } else if (st.status === 'error') {
+              clearInterval(timer);
+              reject(new Error(st.error || 'Ошибка импорта из VK'));
+            }
+          } catch (pollErr) {
+            clearInterval(timer);
+            reject(pollErr);
+          }
+        }, 2500);
+      });
+
+      setVkUrl('');
+      await loadTrack();
+      alert('Клип из VK успешно импортирован и обработан!');
+    } catch (err: any) {
+      alert(err.message || 'Ошибка импорта из VK');
+    } finally {
+      setImportingVk(false);
+      setVkStatusText('');
+    }
   };
 
   const [addingQ, setAddingQ] = useState(false);
@@ -646,6 +703,78 @@ export default function MusicTrackEditPage() {
               >
                 🗑 Удалить клип
               </button>
+            )}
+          </div>
+        )}
+        {!isHost && canEdit && (
+          <div className="p-4 rounded-xl bg-indigo-50/80 border border-indigo-200 space-y-3">
+            <div className="font-semibold text-sm text-indigo-950">
+              📥 Автоимпорт видеоклипа из VK (yt-dlp + MP3 + Минус/А-капелла + eLRC караоке)
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div className="md:col-span-3">
+                <label className="label text-xs">Ссылка на видео VK *</label>
+                <input
+                  type="url"
+                  className="input bg-white text-sm"
+                  placeholder="https://vkvideo.ru или https://vk.com..."
+                  value={vkUrl}
+                  onChange={(e) => setVkUrl(e.target.value)}
+                  disabled={importingVk}
+                />
+              </div>
+              <div>
+                <label className="label text-xs">Параметр -S (качество)</label>
+                <input
+                  type="text"
+                  className="input bg-white text-sm font-mono"
+                  placeholder="+res:720"
+                  value={ytdlpSort}
+                  onChange={(e) => setYtdlpSort(e.target.value)}
+                  disabled={importingVk}
+                />
+              </div>
+              <div>
+                <label className="label text-xs">Параметр -o (имя файла)</label>
+                <input
+                  type="text"
+                  className="input bg-white text-sm font-mono"
+                  placeholder="%(title)s.%(ext)s"
+                  value={ytdlpOutput}
+                  onChange={(e) => setYtdlpOutput(e.target.value)}
+                  disabled={importingVk}
+                />
+              </div>
+              <div className="flex items-end">
+                <button
+                  type="button"
+                  onClick={handleImportVk}
+                  disabled={importingVk || !vkUrl.trim()}
+                  className="btn-primary w-full"
+                >
+                  {importingVk ? '⏳ Импорт...' : '🚀 Скачать и обработать'}
+                </button>
+              </div>
+            </div>
+
+            <label className="flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                className="w-4 h-4 rounded text-indigo-600"
+                checked={vkFullPipeline}
+                onChange={(e) => setVkFullPipeline(e.target.checked)}
+                disabled={importingVk}
+              />
+              <span className="text-xs text-gray-800">
+                Полный конвейер: вырезать MP3 → разделить на минус и а-капеллу + MIDI → найти текст в LRCLIB → разбить на слова (eLRC)
+              </span>
+            </label>
+
+            {importingVk && vkStatusText && (
+              <div className="p-2.5 rounded-lg bg-white border border-indigo-300 text-xs font-medium text-indigo-900 flex items-center gap-2">
+                <span className="animate-spin">⚙️</span>
+                <span>{vkStatusText}</span>
+              </div>
             )}
           </div>
         )}

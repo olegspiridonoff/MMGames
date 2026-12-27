@@ -136,6 +136,11 @@ $router->group('/api/v1', function (Router $router) {
     $router->get('/music-tracks/{id}/align-status', [MusicTracksController::class, 'alignStatus']);
     $router->post('/music-tracks/{id}/search-lrclib', [MusicTracksController::class, 'searchLrclib']);
     $router->delete('/music-tracks/{id}/video', [MusicTracksController::class, 'deleteVideo']);
+    $router->post('/music-tracks/preview-vk', [MusicTracksController::class, 'previewVk']);
+    $router->post('/music-tracks/create-from-vk', [MusicTracksController::class, 'createFromVk']);
+    $router->post('/music-tracks/{id}/import-vk', [MusicTracksController::class, 'importVk']);
+    $router->get('/music-tracks/{id}/import-vk-status', [MusicTracksController::class, 'importVkStatus']);
+
 
 
     // ---------- Фильмы ----------

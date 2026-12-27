@@ -1122,6 +1122,353 @@ class MusicTracksController
         }
     }
 
+    /**
+     * Извлечь исполнителя и название песни из ролика VK через yt-dlp --dump-single-json.
+     *
+     * @return array{artist: string, title: string}
+     */
+    private function extractVkVideoMeta(string $vkUrl): array
+    {
+        $ytdlpBin = getenv('YTDLP_PATH') ?: 'yt-dlp';
+        $metaCmd = [$ytdlpBin, '--no-playlist', '--dump-single-json', '--no-warnings', $vkUrl];
+
+        $descriptors = [
+            0 => ['pipe', 'r'],
+            1 => ['pipe', 'w'],
+            2 => ['pipe', 'w'],
+        ];
+        $proc = @proc_open($metaCmd, $descriptors, $pipes);
+        if (!is_resource($proc)) {
+            throw new \RuntimeException('Не удалось запустить yt-dlp для чтения метаданных');
+        }
+        fclose($pipes[0]);
+        $stdout = (string) stream_get_contents($pipes[1]);
+        $stderr = (string) stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        $exitCode = proc_close($proc);
+
+        $info = json_decode($stdout, true);
+        if ($exitCode !== 0 || !is_array($info)) {
+            $errMsg = trim($stderr) !== '' ? mb_substr(trim($stderr), -350) : "код {$exitCode}";
+            throw new \RuntimeException('Не удалось получить данные видео из VK: ' . $errMsg);
+        }
+
+        $artist = trim((string) ($info['artist'] ?? $info['creator'] ?? ''));
+        $title = trim((string) ($info['track'] ?? ''));
+        $rawTitle = trim((string) ($info['title'] ?? ''));
+
+        if ($artist === '' || $title === '') {
+            $cleanedRaw = preg_replace('/\s*[\(\[\|].*$/u', '', $rawTitle) ?? $rawTitle;
+            $cleanedRaw = trim($cleanedRaw);
+            if (preg_match('/^(.+?)\s*[-–—]\s*(.+)$/u', $cleanedRaw, $m)) {
+                if ($artist === '') {
+                    $artist = trim($m[1]);
+                }
+                if ($title === '') {
+                    $title = trim($m[2]);
+                }
+            }
+        }
+
+        if ($artist === '') {
+            $artist = trim((string) ($info['uploader'] ?? ''));
+        }
+        if ($title === '') {
+            $title = $rawTitle;
+        }
+
+        return [
+            'artist' => mb_substr($artist, 0, 255, 'UTF-8'),
+            'title'  => mb_substr($title, 0, 255, 'UTF-8'),
+        ];
+    }
+
+    /**
+     * POST /api/v1/music-tracks/preview-vk
+     * Получить распарсенные исполнителя и название ролика VK для подтверждения перед запуском импорта.
+     */
+    public function previewVk(Request $request): void
+    {
+        $auth = $this->getAuthContext($request);
+        if ($auth['role'] !== 'admin') {
+            Response::error('Импорт видео из VK доступен только администратору', 403);
+            return;
+        }
+
+        $vkUrl = trim((string) $request->input('vk_url', ''));
+        if ($vkUrl === '' || !preg_match('#^https?://#i', $vkUrl)) {
+            Response::error('Укажите корректную ссылку на видео VK', 422);
+            return;
+        }
+
+        try {
+            $meta = $this->extractVkVideoMeta($vkUrl);
+            Response::success($meta);
+        } catch (\Throwable $e) {
+            Response::error($e->getMessage(), 422);
+        }
+    }
+
+
+    /**
+     * POST /api/v1/music-tracks/create-from-vk
+     * Создать трек в БД с подтверждёнными метаданными и запустить полный фоновый импорт из VK.
+     */
+    public function createFromVk(Request $request): void
+    {
+        $auth = $this->getAuthContext($request);
+        if ($auth['role'] !== 'admin') {
+            Response::error('Импорт видео из VK доступен только администратору', 403);
+            return;
+        }
+
+        $vkUrl = trim((string) $request->input('vk_url', ''));
+        if ($vkUrl === '' || !preg_match('#^https?://#i', $vkUrl)) {
+            Response::error('Укажите корректную ссылку на видео VK', 422);
+            return;
+        }
+
+        $ytdlpSort = trim((string) $request->input('ytdlp_sort', '+res:720'));
+        $ytdlpOutput = trim((string) $request->input('ytdlp_output', '%(title)s.%(ext)s'));
+        $themeIds = $request->input('theme_ids', []);
+
+        $artist = trim((string) $request->input('artist', ''));
+        $title = trim((string) $request->input('title', ''));
+
+        if ($artist === '' || $title === '') {
+            try {
+                $meta = $this->extractVkVideoMeta($vkUrl);
+                if ($artist === '') {
+                    $artist = $meta['artist'];
+                }
+                if ($title === '') {
+                    $title = $meta['title'];
+                }
+            } catch (\Throwable $e) {
+                Response::error($e->getMessage(), 422);
+                return;
+            }
+        }
+
+        if ($artist === '') {
+            $artist = 'Неизвестный исполнитель';
+        }
+        if ($title === '') {
+            $title = 'Клип VK ' . date('d.m.Y H:i');
+        }
+
+        $db = Database::getInstance();
+        $trackId = $db->insert(
+            'INSERT INTO music_tracks (created_by_user_id, is_public, title, artist) VALUES (:uid, 1, :title, :artist)',
+            [
+                ':uid'    => $auth['user_id'] > 0 ? $auth['user_id'] : null,
+                ':title'  => mb_substr($title, 0, 255, 'UTF-8'),
+                ':artist' => mb_substr($artist, 0, 255, 'UTF-8'),
+            ]
+        );
+
+        if (is_array($themeIds)) {
+            foreach ($themeIds as $tid) {
+                $tidInt = (int) $tid;
+                if ($tidInt > 0) {
+                    $db->execute(
+                        'INSERT IGNORE INTO music_track_themes (music_track_id, theme_id) VALUES (:track_id, :theme_id)',
+                        [':track_id' => $trackId, ':theme_id' => $tidInt]
+                    );
+                }
+            }
+        }
+
+        $uploadBase = rtrim((string) getenv('UPLOAD_PATH'), '\\/');
+        $videoDir = $uploadBase . DIRECTORY_SEPARATOR . 'video';
+        if (!is_dir($videoDir)) {
+            mkdir($videoDir, 0755, true);
+        }
+
+        $jobId = $trackId . '_' . time() . '_' . random_int(100, 999);
+        $jobFile = $videoDir . DIRECTORY_SEPARATOR . 'job_vk_' . $jobId . '.json';
+        file_put_contents($jobFile, json_encode([
+            'status'        => 'processing',
+            'step'          => 'starting',
+            'step_label'    => "Создан трек «{$artist} — {$title}». Запуск скачивания...",
+            'vk_url'        => $vkUrl,
+            'ytdlp_sort'    => $ytdlpSort,
+            'ytdlp_output'  => $ytdlpOutput,
+            'full_pipeline' => true,
+        ], JSON_UNESCAPED_UNICODE));
+
+        $phpBin = PHP_BINARY ?: 'php';
+        if (stripos(basename($phpBin), 'php-cgi') !== false) {
+            $cliCandidate = dirname($phpBin) . DIRECTORY_SEPARATOR . 'php.exe';
+            if (file_exists($cliCandidate)) {
+                $phpBin = $cliCandidate;
+            }
+        }
+
+        $workersPath = getenv('WORKERS_PATH') ?: (dirname(__DIR__, 4) . DIRECTORY_SEPARATOR . 'workers');
+        $scriptPath = $workersPath . DIRECTORY_SEPARATOR . 'run_vk_import.php';
+        $bootLog = $uploadBase . DIRECTORY_SEPARATOR . 'vk_import.log';
+        $psErrLog = $uploadBase . DIRECTORY_SEPARATOR . 'vk_import_ps_err.log';
+
+        if (stripos(PHP_OS_FAMILY, 'Windows') !== false) {
+            $psScript = sprintf(
+                "Start-Process -FilePath '%s' -ArgumentList @('%s','%d','%s') -WorkingDirectory '%s' -WindowStyle Hidden -RedirectStandardOutput '%s' -RedirectStandardError '%s'",
+                str_replace("'", "''", $phpBin),
+                str_replace("'", "''", $scriptPath),
+                $trackId,
+                $jobId,
+                str_replace("'", "''", $workersPath),
+                str_replace("'", "''", $bootLog),
+                str_replace("'", "''", $psErrLog)
+            );
+            $encoded = base64_encode(mb_convert_encoding($psScript, 'UTF-16LE', 'UTF-8'));
+            $procBg = proc_open(
+                ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $encoded],
+                [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+                $pipesBg,
+                $workersPath
+            );
+            if (!is_resource($procBg)) {
+                @unlink($jobFile);
+                Response::error('Трек создан, но не удалось запустить фоновый процесс импорта', 500);
+                return;
+            }
+            fclose($pipesBg[0]);
+            fclose($pipesBg[1]);
+            fclose($pipesBg[2]);
+            proc_close($procBg);
+        } else {
+            exec('"' . $phpBin . '" "' . $scriptPath . '" ' . $trackId . ' ' . $jobId . ' >>"' . $bootLog . '" 2>&1 &');
+        }
+
+        Response::success([
+            'track_id' => $trackId,
+            'job_id'   => $jobId,
+            'artist'   => $artist,
+            'title'    => $title,
+        ]);
+    }
+
+    /**
+     * POST /api/v1/music-tracks/{id}/import-vk
+     * Запустить в фоне импорт клипа из VK (yt-dlp + MP3 + а-капелла/минус + eLRC).
+     */
+    public function importVk(Request $request, int $id): void
+    {
+        $auth = $this->getAuthContext($request);
+        if ($auth['role'] !== 'admin') {
+            Response::error('Импорт видео из VK доступен только администратору', 403);
+            return;
+        }
+
+        $db = Database::getInstance();
+        $track = $db->fetch('SELECT * FROM music_tracks WHERE id = :id', [':id' => $id]);
+        if (!$track) {
+            Response::notFound('Music track not found');
+            return;
+        }
+
+        $vkUrl = trim((string) $request->input('vk_url', ''));
+        if ($vkUrl === '' || !preg_match('#^https?://#i', $vkUrl)) {
+            Response::error('Укажите корректную ссылку на видео VK', 422);
+            return;
+        }
+
+        $ytdlpSort = trim((string) $request->input('ytdlp_sort', '+res:720'));
+        $ytdlpOutput = trim((string) $request->input('ytdlp_output', '%(title)s.%(ext)s'));
+        $fullPipeline = (bool) $request->input('full_pipeline', true);
+
+        $uploadBase = rtrim((string) getenv('UPLOAD_PATH'), '\\/');
+        $videoDir = $uploadBase . DIRECTORY_SEPARATOR . 'video';
+        if (!is_dir($videoDir)) {
+            mkdir($videoDir, 0755, true);
+        }
+
+        $jobId = $id . '_' . time() . '_' . random_int(100, 999);
+        $jobFile = $videoDir . DIRECTORY_SEPARATOR . 'job_vk_' . $jobId . '.json';
+        file_put_contents($jobFile, json_encode([
+            'status'        => 'processing',
+            'step'          => 'starting',
+            'step_label'    => 'Запуск задачи импорта из VK...',
+            'vk_url'        => $vkUrl,
+            'ytdlp_sort'    => $ytdlpSort,
+            'ytdlp_output'  => $ytdlpOutput,
+            'full_pipeline' => $fullPipeline,
+        ], JSON_UNESCAPED_UNICODE));
+
+        $phpBin = PHP_BINARY ?: 'php';
+        if (stripos(basename($phpBin), 'php-cgi') !== false) {
+            $cliCandidate = dirname($phpBin) . DIRECTORY_SEPARATOR . 'php.exe';
+            if (file_exists($cliCandidate)) {
+                $phpBin = $cliCandidate;
+            }
+        }
+
+        $workersPath = getenv('WORKERS_PATH') ?: (dirname(__DIR__, 4) . DIRECTORY_SEPARATOR . 'workers');
+        $scriptPath = $workersPath . DIRECTORY_SEPARATOR . 'run_vk_import.php';
+        $bootLog = $uploadBase . DIRECTORY_SEPARATOR . 'vk_import.log';
+        $psErrLog = $uploadBase . DIRECTORY_SEPARATOR . 'vk_import_ps_err.log';
+
+        if (stripos(PHP_OS_FAMILY, 'Windows') !== false) {
+            $psScript = sprintf(
+                "Start-Process -FilePath '%s' -ArgumentList @('%s','%d','%s') -WorkingDirectory '%s' -WindowStyle Hidden -RedirectStandardOutput '%s' -RedirectStandardError '%s'",
+                str_replace("'", "''", $phpBin),
+                str_replace("'", "''", $scriptPath),
+                $id,
+                $jobId,
+                str_replace("'", "''", $workersPath),
+                str_replace("'", "''", $bootLog),
+                str_replace("'", "''", $psErrLog)
+            );
+            $encoded = base64_encode(mb_convert_encoding($psScript, 'UTF-16LE', 'UTF-8'));
+            $proc = proc_open(
+                ['powershell.exe', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $encoded],
+                [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+                $pipes,
+                $workersPath
+            );
+            if (!is_resource($proc)) {
+                @unlink($jobFile);
+                Response::error('Не удалось запустить фоновый процесс импорта', 500);
+                return;
+            }
+            fclose($pipes[0]);
+            fclose($pipes[1]);
+            fclose($pipes[2]);
+            proc_close($proc);
+        } else {
+            exec('"' . $phpBin . '" "' . $scriptPath . '" ' . $id . ' ' . $jobId . ' >>"' . $bootLog . '" 2>&1 &');
+        }
+
+        Response::success([
+            'status' => 'processing',
+            'job_id' => $jobId,
+        ]);
+    }
+
+    /**
+     * GET /api/v1/music-tracks/{id}/import-vk-status?job_id=...
+     */
+    public function importVkStatus(Request $request, int $id): void
+    {
+        $jobId = preg_replace('/[^a-zA-Z0-9_]/', '', (string) $request->query('job_id', ''));
+        $uploadBase = rtrim((string) getenv('UPLOAD_PATH'), '\\/');
+        $jobFile = $uploadBase . DIRECTORY_SEPARATOR . 'video' . DIRECTORY_SEPARATOR . 'job_vk_' . $jobId . '.json';
+
+        if ($jobId === '' || !file_exists($jobFile)) {
+            Response::notFound('Задача импорта не найдена');
+            return;
+        }
+
+        $data = json_decode((string) file_get_contents($jobFile), true) ?: ['status' => 'processing'];
+        if (($data['status'] ?? '') !== 'processing') {
+            @unlink($jobFile);
+        }
+
+        Response::success($data);
+    }
+
 
     // ============================================================
     // Приватные методы

@@ -99,8 +99,11 @@ try {
     $lrcOutPath = $subDir . DIRECTORY_SEPARATOR . $lrcFilename;
     $lrcUrl = '/uploads/subtitles/' . $lrcFilename;
 
+    $initialPrompt = trim(($track['artist'] ?? '') . ' - ' . ($track['title'] ?? ''), " \t\n\r\0\x0B-");
     $runner = new \App\Core\WorkerRunner();
-    $alignData = $runner->alignLyrics($audioPath, $lrcOutPath, $lyricsText, $whisperModel, $langArg);
+    $alignData = $runner->alignLyrics($audioPath, $lrcOutPath, $lyricsText, $whisperModel, $langArg, [
+        'initial_prompt' => $initialPrompt,
+    ]);
 
 
     if (!empty($track['subtitle_path'])) {

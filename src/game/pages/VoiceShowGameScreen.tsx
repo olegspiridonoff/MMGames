@@ -105,7 +105,6 @@ export default function VoiceShowGameScreen() {
       setLoading(false);
     }
   }, [sessionKey, loading]);
-
   useEffect(() => {
     fetchGameData();
     const timer = window.setInterval(fetchGameData, 1000);
@@ -124,6 +123,7 @@ export default function VoiceShowGameScreen() {
     window.addEventListener('pointerdown', unlockAudio);
     return () => window.removeEventListener('pointerdown', unlockAudio);
   }, []);
+
   const attachVocalStreamToAudioGraph = useCallback(
     (stream: MediaStream, routeToSpeakers: boolean) => {
       if (meterRafRef.current !== null) {
@@ -190,7 +190,6 @@ export default function VoiceShowGameScreen() {
     },
     []
   );
-
   useEffect(() => {
     const signal = data?.game_session.state?.mic_signal;
     if (!signal || !signal.offer || !signal.connection_id) return;
@@ -325,7 +324,6 @@ export default function VoiceShowGameScreen() {
     }
   };
 
-
   const startVocalWavRecording = () => {
     if (!activeVocalStreamRef.current) return;
     if (liveAudioCtxRef.current && liveAudioCtxRef.current.state === 'suspended') {
@@ -390,7 +388,6 @@ export default function VoiceShowGameScreen() {
       setUploadingWav(false);
     }
   };
-
   const syncStateToServer = useCallback(
     async (
       nextPhase: VoiceGamePhase,
@@ -429,6 +426,18 @@ export default function VoiceShowGameScreen() {
     setIsPlaying(false);
   }, []);
 
+  const performances = data?.voice_session.performances || [];
+  const currentPerf = useMemo(
+    () => performances.find((p) => p.id === currentPerfId) || performances[0] || null,
+    [performances, currentPerfId]
+  );
+
+  const isClipWithMinus = Boolean(
+    backingMode === 'video' &&
+      currentPerf?.track?.video_clip_path &&
+      currentPerf?.track?.minus_path
+  );
+
   const handleStartPerformance = async () => {
     if (!currentPerfId) return;
     setPhase('performing');
@@ -438,6 +447,10 @@ export default function VoiceShowGameScreen() {
     if (backingMode === 'video' && backingVideoRef.current) {
       backingVideoRef.current.currentTime = 0;
       backingVideoRef.current.play().catch(() => {});
+      if (isClipWithMinus && backingAudioRef.current) {
+        backingAudioRef.current.currentTime = 0;
+        backingAudioRef.current.play().catch(() => {});
+      }
     } else if (backingAudioRef.current) {
       backingAudioRef.current.currentTime = 0;
       backingAudioRef.current.play().catch(() => {});
@@ -480,13 +493,6 @@ export default function VoiceShowGameScreen() {
     setPhase(nextPhase);
     await syncStateToServer(nextPhase, currentPerfId, false, currentSec, backingMode);
   };
-
-  const performances = data?.voice_session.performances || [];
-  const currentPerf = useMemo(
-    () => performances.find((p) => p.id === currentPerfId) || performances[0] || null,
-    [performances, currentPerfId]
-  );
-
   useEffect(() => {
     if (!currentPerf?.track || isPlaying) return;
     if (currentPerf.track.video_clip_path) {
@@ -502,13 +508,16 @@ export default function VoiceShowGameScreen() {
     if (!isPlaying) return;
 
     if (backingMode === 'video' && currentPerf?.track?.video_clip_path) {
-      if (backingAudioRef.current) {
-        backingAudioRef.current.pause();
-      }
       const vid = backingVideoRef.current;
       if (vid) {
         vid.currentTime = currentSec;
         vid.play().catch(() => {});
+      }
+      if (isClipWithMinus && backingAudioRef.current) {
+        backingAudioRef.current.currentTime = currentSec;
+        backingAudioRef.current.play().catch(() => {});
+      } else if (backingAudioRef.current) {
+        backingAudioRef.current.pause();
       }
     } else {
       if (backingVideoRef.current) {
@@ -520,9 +529,8 @@ export default function VoiceShowGameScreen() {
         aud.play().catch(() => {});
       }
     }
-  }, [isPlaying, backingMode, currentPerf?.id]);
+  }, [isPlaying, backingMode, currentPerf?.id, isClipWithMinus]);
 
-  // Плавное 60 FPS обновление currentSec для караоке-заливки слов
   useEffect(() => {
     if (!isPlaying) return;
     let rafId = 0;
@@ -530,12 +538,18 @@ export default function VoiceShowGameScreen() {
       const media = backingMode === 'video' ? backingVideoRef.current : backingAudioRef.current;
       if (media && !media.paused) {
         setCurrentSec(media.currentTime);
+        if (isClipWithMinus && backingAudioRef.current && !backingAudioRef.current.paused) {
+          if (Math.abs(backingAudioRef.current.currentTime - media.currentTime) > 0.25) {
+            backingAudioRef.current.currentTime = media.currentTime;
+          }
+        }
       }
       rafId = window.requestAnimationFrame(tick);
     };
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
-  }, [isPlaying, backingMode]);
+  }, [isPlaying, backingMode, isClipWithMinus]);
+
   const backingSrc = useMemo(() => {
     const t = currentPerf?.track;
     if (!t) return null;
@@ -583,7 +597,6 @@ export default function VoiceShowGameScreen() {
   const leaderboard = useMemo(() => {
     return [...performances].sort((a, b) => Number(b.total_score) - Number(a.total_score));
   }, [performances]);
-
   if (loading) {
     return (
       <div className="h-screen bg-slate-950 text-white flex items-center justify-center text-2xl">
@@ -612,11 +625,15 @@ export default function VoiceShowGameScreen() {
     <div className="h-screen bg-gradient-to-br from-slate-950 via-purple-950 to-slate-900 text-white flex flex-col overflow-hidden select-none">
       <audio ref={liveMicAudioRef} autoPlay playsInline className="hidden" />
 
-      {backingSrc && backingMode !== 'video' && (
+      {((backingSrc && backingMode !== 'video') || isClipWithMinus) && (
         <audio
           ref={backingAudioRef}
-          src={backingSrc}
-          onTimeUpdate={(e) => setCurrentSec(e.currentTarget.currentTime)}
+          src={isClipWithMinus ? currentPerf?.track?.minus_path || '' : backingSrc || ''}
+          onTimeUpdate={(e) => {
+            if (!isClipWithMinus) {
+              setCurrentSec(e.currentTarget.currentTime);
+            }
+          }}
           onEnded={handleFinishPerformance}
         />
       )}
@@ -684,10 +701,10 @@ export default function VoiceShowGameScreen() {
                 Микр. ПК
               </button>
             )}
-
           </div>
         </div>
       </header>
+
       {/* Центральная сцена проектора */}
       <main className="flex-1 overflow-y-auto p-6 flex flex-col items-center justify-center">
         {phase === 'lobby' && (
@@ -720,7 +737,6 @@ export default function VoiceShowGameScreen() {
             </div>
           </div>
         )}
-
         {phase === 'ready_to_sing' && currentPerf && (
           <div className="max-w-3xl w-full text-center space-y-6">
             <div className="inline-block px-4 py-1.5 rounded-full bg-amber-400/20 border border-amber-300/40 text-amber-200 font-bold text-sm">
@@ -760,19 +776,79 @@ export default function VoiceShowGameScreen() {
             </div>
 
             {backingSrc && backingMode === 'video' && currentPerf.track?.video_clip_path ? (
-              <div className="flex-1 w-full flex items-center justify-center min-h-0">
+              <div className="relative flex-1 w-full flex items-center justify-center min-h-0">
                 <video
                   ref={backingVideoRef}
                   src={backingSrc}
+                  muted={isClipWithMinus}
                   autoPlay
                   playsInline
-                  controls
-                  className="w-full h-full max-h-[68vh] object-contain rounded-3xl shadow-2xl border border-white/15 bg-black"
+                  controls={!isClipWithMinus}
+                  className="w-full h-full max-h-[72vh] object-contain rounded-3xl shadow-2xl border border-white/15 bg-black"
                   onTimeUpdate={(e) => setCurrentSec(e.currentTarget.currentTime)}
                   onEnded={handleFinishPerformance}
                 />
+
+                {lyricsLines.length > 0 && (
+                  <div className="absolute bottom-5 inset-x-4 md:inset-x-10 bg-black/75 backdrop-blur-md border border-white/15 rounded-2xl px-6 py-4 text-center shadow-2xl pointer-events-none">
+                    {activeLineIndex >= 0 && lyricsLines[activeLineIndex] ? (
+                      <div className="space-y-1.5">
+                        <p className="text-2xl md:text-4xl font-black drop-shadow-[0_2px_10px_rgba(0,0,0,0.9)]">
+                          {lyricsLines[activeLineIndex].words.length > 0 ? (
+                            <span className="inline-flex flex-wrap justify-center gap-x-2.5 gap-y-1">
+                              {lyricsLines[activeLineIndex].words.map((w, wIdx) => {
+                                const nextLineTime =
+                                  activeLineIndex + 1 < lyricsLines.length
+                                    ? lyricsLines[activeLineIndex + 1].timeSec
+                                    : null;
+                                const nextWordTime =
+                                  wIdx + 1 < lyricsLines[activeLineIndex].words.length
+                                    ? lyricsLines[activeLineIndex].words[wIdx + 1].timeSec
+                                    : (lyricsLines[activeLineIndex].endSec ?? nextLineTime ?? w.timeSec + 1.5);
+                                const wordEnd = Math.max(w.timeSec + 0.05, nextWordTime);
+
+                                let fillPct = 0;
+                                if (currentSec >= wordEnd) {
+                                  fillPct = 100;
+                                } else if (currentSec > w.timeSec) {
+                                  fillPct = ((currentSec - w.timeSec) / (wordEnd - w.timeSec)) * 100;
+                                }
+
+                                return (
+                                  <span
+                                    key={wIdx}
+                                    style={{
+                                      backgroundImage: `linear-gradient(90deg, #fcd34d ${fillPct}%, rgba(255, 255, 255, 0.5) ${fillPct}%)`,
+                                      WebkitBackgroundClip: 'text',
+                                      backgroundClip: 'text',
+                                      color: 'transparent',
+                                    }}
+                                  >
+                                    {w.text}
+                                  </span>
+                                );
+                              })}
+                            </span>
+                          ) : (
+                            <span className="text-amber-300">{lyricsLines[activeLineIndex].text}</span>
+                          )}
+                        </p>
+                        {activeLineIndex + 1 < lyricsLines.length && (
+                          <p className="text-base md:text-xl text-white/70 font-semibold">
+                            {lyricsLines[activeLineIndex + 1].text}
+                          </p>
+                        )}
+                      </div>
+                    ) : (
+                      <p className="text-lg md:text-2xl text-white/80 font-bold">
+                        {lyricsLines[0]?.text}
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
             ) : (
+
               <div
                 ref={teleprompterRef}
                 className="relative flex-1 w-full bg-black/40 border border-white/10 rounded-3xl px-6 py-8 overflow-y-auto scroll-smooth text-center"
@@ -856,6 +932,7 @@ export default function VoiceShowGameScreen() {
             )}
           </div>
         )}
+
         {(phase === 'scoring' || phase === 'performance_result') && currentPerf && (
           <div className="max-w-4xl w-full space-y-6 text-center">
             <h2 className="text-3xl md:text-4xl font-black">{currentPerf.participant_name}</h2>

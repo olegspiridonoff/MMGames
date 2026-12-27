@@ -83,18 +83,21 @@ export default function VoiceKaraokeEditor({
   const [activeCursor, setActiveCursor] = useState(0);
   const [currentPlaySec, setCurrentPlaySec] = useState(0);
 
-  const [previewMode, setPreviewMode] = useState<'full' | 'minus'>('full');
+  const [previewMode, setPreviewMode] = useState<'full' | 'minus' | 'video'>('full');
   const [expandedTimelineIdx, setExpandedTimelineIdx] = useState<number | null>(null);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   const lineRowRefs = useRef<(HTMLDivElement | null)[]>([]);
   const [isAudioPlaying, setIsAudioPlaying] = useState(false);
   const [playbackRate, setPlaybackRate] = useState<number>(1);
 
   const previewSrc =
-    previewMode === 'full'
-      ? fullTrackPath || minusPath
-      : minusPath || fullTrackPath;
+    previewMode === 'video'
+      ? videoClipPath || fullTrackPath || minusPath
+      : previewMode === 'full'
+        ? fullTrackPath || minusPath
+        : minusPath || fullTrackPath;
 
   useEffect(() => {
     setRawDraft(initialSubtitleContent || '');
@@ -102,6 +105,10 @@ export default function VoiceKaraokeEditor({
     setActiveCursor(0);
     setExpandedTimelineIdx(null);
   }, [initialSubtitleContent]);
+
+  const getActiveMediaEl = (): HTMLMediaElement | null =>
+    previewMode === 'video' ? videoRef.current : audioRef.current;
+
   const handleUploadVideo = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -170,27 +177,29 @@ export default function VoiceKaraokeEditor({
     }
   };
 
-  const handleAlignLyrics = async () => {
+  const handleAlignLyrics = async (forceTranscribe = false) => {
     if (!effectiveVocalsUrl && !fullTrackPath) return;
-    if (
-      !confirm(
-        'Запустить пословную синхронизацию текста песни по а-капелле через ИИ (stable-ts)? Если текст уже введён — он будет привязан по словам; если пуст — распознается автоматически.'
-      )
-    ) {
+    const confirmMsg = forceTranscribe
+      ? 'Распознать текст и таймкоды с нуля по а-капелле через Whisper? Текущий текст в редакторе будет заменён.'
+      : 'Запустить пословную синхронизацию текста песни по а-капелле через ИИ (stable-ts)? Если текст уже введён — он будет привязан по словам; если пуст — распознается автоматически.';
+    if (!confirm(confirmMsg)) {
       return;
     }
 
     setAligning(true);
     try {
-      const currentText = rawTextMode
-        ? rawDraft
-        : lines.length > 0
-          ? serializeEnhancedLrc(lines)
-          : rawDraft;
+      const currentText = forceTranscribe
+        ? ''
+        : rawTextMode
+          ? rawDraft
+          : lines.length > 0
+            ? serializeEnhancedLrc(lines)
+            : rawDraft;
 
       const startRes = await api.post<{ job_id: string }>(`/music-tracks/${trackId}/align-lyrics`, {
         lyrics_text: currentText,
         language: alignLang,
+        force_transcribe: forceTranscribe,
       });
       const jobId = startRes.data?.job_id;
       if (!jobId) throw new Error('Сервер не вернул ID задачи синхронизации');
@@ -242,8 +251,8 @@ export default function VoiceKaraokeEditor({
       setAligning(false);
     }
   };
-  
-    const openLrclibSearch = () => {
+
+  const openLrclibSearch = () => {
     const defaultQ = [trackArtist, trackTitle].filter(Boolean).join(' - ');
     setLrclibQuery(defaultQ);
     setShowLrclibModal(true);
@@ -295,7 +304,6 @@ export default function VoiceKaraokeEditor({
     }
   };
 
-  
   const handleGenerateMidiFromVocals = async () => {
     if (!effectiveVocalsUrl) return;
     setGeneratingMidi(true);
@@ -351,7 +359,6 @@ export default function VoiceKaraokeEditor({
       setUploadingMidi(false);
     }
   };
-
   const handleUploadSubtitleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -384,7 +391,8 @@ export default function VoiceKaraokeEditor({
 
   const handleStampCurrentLine = () => {
     if (lines.length === 0) return;
-    const now = audioRef.current ? audioRef.current.currentTime : currentPlaySec;
+    const media = getActiveMediaEl();
+    const now = media ? media.currentTime : currentPlaySec;
     const rounded = Math.round(now * 100) / 100;
 
     setLines((prev) =>
@@ -397,6 +405,50 @@ export default function VoiceKaraokeEditor({
     }
   };
 
+
+  const handleShiftFromFirstLine = () => {
+    if (lines.length === 0) return;
+    const media = getActiveMediaEl();
+    const rawNow = media ? media.currentTime : currentPlaySec;
+    const targetTime = Math.round(rawNow * 100) / 100;
+
+    const firstIdx = lines.findIndex((l) => l.timeSec !== null);
+    if (firstIdx < 0) {
+      alert('Сначала загрузите таймкоды (например, из LRCLIB) или отметьте 1-ю строку.');
+      return;
+    }
+
+    const baseTime = lines[firstIdx].timeSec!;
+    const delta = Math.round((targetTime - baseTime) * 100) / 100;
+    if (Math.abs(delta) < 0.01) return;
+
+    setLines((prev) =>
+      prev.map((line) => {
+        if (line.timeSec === null) return line;
+        const newStart = Math.max(0, Math.round((line.timeSec + delta) * 100) / 100);
+        const newEnd =
+          line.endSec !== null && line.endSec !== undefined
+            ? Math.max(newStart + 0.1, Math.round((line.endSec + delta) * 100) / 100)
+            : null;
+        const shiftedWords = line.words.map((w) => ({
+          ...w,
+          timeSec: Math.max(newStart, Math.round((w.timeSec + delta) * 100) / 100),
+          endSec:
+            w.endSec !== undefined
+              ? Math.max(newStart + 0.05, Math.round((w.endSec + delta) * 100) / 100)
+              : undefined,
+        }));
+        return {
+          ...line,
+          timeSec: newStart,
+          endSec: newEnd,
+          words: shiftedWords,
+        };
+      })
+    );
+    setActiveCursor(firstIdx);
+  };
+
   const handleClearLineTime = (idx: number) => {
     setLines((prev) =>
       prev.map((item, i) => (i === idx ? { ...item, timeSec: null, endSec: null, words: [] } : item))
@@ -407,10 +459,11 @@ export default function VoiceKaraokeEditor({
   };
 
   const handleSeekToLine = (sec: number | null) => {
-    if (sec === null || !audioRef.current) return;
-    audioRef.current.currentTime = sec;
+    const media = getActiveMediaEl();
+    if (sec === null || !media) return;
+    media.currentTime = sec;
     setCurrentPlaySec(sec);
-    audioRef.current.play().catch(() => {});
+    media.play().catch(() => {});
   };
 
   const handleSaveSynchronizedLyrics = async () => {
@@ -448,10 +501,11 @@ export default function VoiceKaraokeEditor({
   }
 
   useEffect(() => {
-    if (audioRef.current) {
-      audioRef.current.playbackRate = playbackRate;
+    const media = getActiveMediaEl();
+    if (media) {
+      media.playbackRate = playbackRate;
     }
-  }, [playbackRate, previewSrc]);
+  }, [playbackRate, previewSrc, previewMode]);
 
   useEffect(() => {
     if (!isAudioPlaying || playingIdx < 0) return;
@@ -464,12 +518,12 @@ export default function VoiceKaraokeEditor({
   }, [isAudioPlaying, playingIdx]);
 
   const togglePlayPause = () => {
-    const audio = audioRef.current;
-    if (!audio) return;
-    if (audio.paused) {
-      audio.play().catch(() => {});
+    const media = getActiveMediaEl();
+    if (!media) return;
+    if (media.paused) {
+      media.play().catch(() => {});
     } else {
-      audio.pause();
+      media.pause();
     }
   };
 
@@ -481,7 +535,7 @@ export default function VoiceKaraokeEditor({
       if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) {
         return;
       }
-      if (!audioRef.current) return;
+      if (!getActiveMediaEl()) return;
       e.preventDefault();
       togglePlayPause();
     };
@@ -743,12 +797,21 @@ export default function VoiceKaraokeEditor({
                   <button
                     type="button"
                     disabled={aligning}
-                    onClick={handleAlignLyrics}
+                    onClick={() => handleAlignLyrics(false)}
                     className="btn-primary btn-sm"
                   >
                     {aligning
                       ? '⏳ Синхронизация слов...'
                       : '🎯 Синхронизировать слова по а-капелле'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={aligning}
+                    onClick={() => handleAlignLyrics(true)}
+                    className="btn-secondary btn-sm"
+                    title="Распознать текст и слова с нуля через Whisper, игнорируя текущий текст"
+                  >
+                    🔄 С нуля
                   </button>
                 </div>
               )}
@@ -762,7 +825,23 @@ export default function VoiceKaraokeEditor({
                   onChange={handleUploadSubtitleFile}
                 />
               </label>
-			          {canEdit && showLrclibModal && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (!rawTextMode) {
+                    setRawDraft(serializeEnhancedLrc(lines));
+                  }
+                  setRawTextMode(!rawTextMode);
+                }}
+                className="btn-secondary btn-sm"
+              >
+                {rawTextMode ? '🎛️ В визуальный редактор' : '✏️ Вставить / править текст'}
+              </button>
+            </div>
+          )}
+        </div>
+
+        {canEdit && showLrclibModal && (
           <form
             onSubmit={handleSearchLrclib}
             className="p-3 rounded-lg bg-indigo-50 border border-indigo-200 flex flex-wrap items-center gap-2"
@@ -795,22 +874,6 @@ export default function VoiceKaraokeEditor({
           </form>
         )}
 
-              <button
-                type="button"
-                onClick={() => {
-                  if (!rawTextMode) {
-                    setRawDraft(serializeEnhancedLrc(lines));
-                  }
-                  setRawTextMode(!rawTextMode);
-                }}
-                className="btn-secondary btn-sm"
-              >
-                {rawTextMode ? '🎛️ В визуальный редактор' : '✏️ Вставить / править текст'}
-              </button>
-            </div>
-          )}
-        </div>
-
         {rawTextMode ? (
           <div className="space-y-2">
             <textarea
@@ -830,7 +893,7 @@ export default function VoiceKaraokeEditor({
               <div className="p-3 rounded-lg bg-slate-900 text-white space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs text-slate-300">
-                    1. Запустите плеер (Пробел) → 2. Отмечайте строки или настройте слова на таймлайне
+                    1. Запустите плеер (Пробел) → 2. Отмечайте строки или сдвиньте старт 1-й строки
                   </span>
                   <div className="flex flex-wrap items-center gap-2">
                     <div className="inline-flex items-center gap-1 bg-slate-800 px-1.5 py-0.5 rounded-lg text-xs">
@@ -851,30 +914,47 @@ export default function VoiceKaraokeEditor({
                       ))}
                     </div>
 
-                    {fullTrackPath && minusPath && (
+                    {(fullTrackPath || minusPath || videoClipPath) && (
                       <div className="inline-flex rounded-lg bg-slate-800 p-0.5 text-xs">
-                        <button
-                          type="button"
-                          onClick={() => setPreviewMode('full')}
-                          className={`px-2 py-0.5 rounded-md transition ${
-                            previewMode === 'full'
-                              ? 'bg-indigo-600 text-white font-semibold'
-                              : 'text-slate-300 hover:text-white'
-                          }`}
-                        >
-                          🎤 Со словами
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setPreviewMode('minus')}
-                          className={`px-2 py-0.5 rounded-md transition ${
-                            previewMode === 'minus'
-                              ? 'bg-indigo-600 text-white font-semibold'
-                              : 'text-slate-300 hover:text-white'
-                          }`}
-                        >
-                          🎶 Минус
-                        </button>
+                        {fullTrackPath && (
+                          <button
+                            type="button"
+                            onClick={() => setPreviewMode('full')}
+                            className={`px-2 py-0.5 rounded-md transition ${
+                              previewMode === 'full'
+                                ? 'bg-indigo-600 text-white font-semibold'
+                                : 'text-slate-300 hover:text-white'
+                            }`}
+                          >
+                            🎤 Со словами
+                          </button>
+                        )}
+                        {minusPath && (
+                          <button
+                            type="button"
+                            onClick={() => setPreviewMode('minus')}
+                            className={`px-2 py-0.5 rounded-md transition ${
+                              previewMode === 'minus'
+                                ? 'bg-indigo-600 text-white font-semibold'
+                                : 'text-slate-300 hover:text-white'
+                            }`}
+                          >
+                            🎶 Минус
+                          </button>
+                        )}
+                        {videoClipPath && (
+                          <button
+                            type="button"
+                            onClick={() => setPreviewMode('video')}
+                            className={`px-2 py-0.5 rounded-md transition ${
+                              previewMode === 'video'
+                                ? 'bg-indigo-600 text-white font-semibold'
+                                : 'text-slate-300 hover:text-white'
+                            }`}
+                          >
+                            🎬 Видеоклип
+                          </button>
+                        )}
                       </div>
                     )}
                     <span className="font-mono text-sm text-amber-300 font-bold">
@@ -882,19 +962,36 @@ export default function VoiceKaraokeEditor({
                     </span>
                   </div>
                 </div>
-                <audio
-                  ref={audioRef}
-                  controls
-                  src={previewSrc}
-                  onPlay={(e) => {
-                    e.currentTarget.playbackRate = playbackRate;
-                    setIsAudioPlaying(true);
-                  }}
-                  onPause={() => setIsAudioPlaying(false)}
-                  onEnded={() => setIsAudioPlaying(false)}
-                  onTimeUpdate={(e) => setCurrentPlaySec(e.currentTarget.currentTime)}
-                  className="w-full h-9"
-                />
+
+                {previewMode === 'video' && videoClipPath ? (
+                  <video
+                    ref={videoRef}
+                    controls
+                    src={videoClipPath}
+                    onPlay={(e) => {
+                      e.currentTarget.playbackRate = playbackRate;
+                      setIsAudioPlaying(true);
+                    }}
+                    onPause={() => setIsAudioPlaying(false)}
+                    onEnded={() => setIsAudioPlaying(false)}
+                    onTimeUpdate={(e) => setCurrentPlaySec(e.currentTarget.currentTime)}
+                    className="w-full max-h-60 rounded-lg bg-black"
+                  />
+                ) : (
+                  <audio
+                    ref={audioRef}
+                    controls
+                    src={previewSrc}
+                    onPlay={(e) => {
+                      e.currentTarget.playbackRate = playbackRate;
+                      setIsAudioPlaying(true);
+                    }}
+                    onPause={() => setIsAudioPlaying(false)}
+                    onEnded={() => setIsAudioPlaying(false)}
+                    onTimeUpdate={(e) => setCurrentPlaySec(e.currentTarget.currentTime)}
+                    className="w-full h-9"
+                  />
+                )}
                 {canEdit && lines.length > 0 && (
                   <div className="flex flex-wrap items-center gap-2 pt-1">
                     <button
@@ -903,6 +1000,14 @@ export default function VoiceKaraokeEditor({
                       className="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-sm shadow"
                     >
                       ⏱ Отметить строку #{activeCursor + 1} ({formatLrcTag(currentPlaySec)})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleShiftFromFirstLine}
+                      className="px-3.5 py-2 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-sm shadow"
+                      title="Сдвинуть весь таймлайн так, чтобы 1-я строка начиналась в текущей позиции плеера"
+                    >
+                      ⏩ Начало 1-й строки здесь ({formatLrcTag(currentPlaySec)})
                     </button>
                     <button
                       type="button"
@@ -948,7 +1053,6 @@ export default function VoiceKaraokeEditor({
                       );
                     }
                   }
-
                   return (
                     <div
                       key={idx}
@@ -1088,8 +1192,9 @@ export default function VoiceKaraokeEditor({
                             );
                           }}
                           onSeek={(sec) => {
-                            if (audioRef.current) {
-                              audioRef.current.currentTime = sec;
+                            const media = getActiveMediaEl();
+                            if (media) {
+                              media.currentTime = sec;
                               setCurrentPlaySec(sec);
                             }
                           }}
@@ -1128,3 +1233,4 @@ export default function VoiceKaraokeEditor({
     </div>
   );
 }
+
