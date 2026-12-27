@@ -44,6 +44,12 @@ export default function MusicTrackEditPage() {
   const [minusPath, setMinusPath] = useState<string | null>(null);
   const [vocalsPath, setVocalsPath] = useState<string | null>(null);
   const [videoClipPath, setVideoClipPath] = useState<string | null>(null);
+  const [lottoStartSec, setLottoStartSec] = useState<string>('0');
+  const [lottoUseSubtitles, setLottoUseSubtitles] = useState<boolean>(true);
+  const [uploadingVideo, setUploadingVideo] = useState(false);
+  const audioPreviewRef = React.useRef<HTMLAudioElement | null>(null);
+  const videoPreviewRef = React.useRef<HTMLVideoElement | null>(null);
+
   const [midiFullPath, setMidiFullPath] = useState<string | null>(null);
   const [subtitlePath, setSubtitlePath] = useState<string | null>(null);
   const [subtitleContent, setSubtitleContent] = useState<string | null>(null);
@@ -94,7 +100,7 @@ export default function MusicTrackEditPage() {
     try {
       const [trackRes, themesRes] = await Promise.all([
         api.get<any>(`/music-tracks/${id}`),
-        api.get<any>('/themes'),
+        api.get<any>('/themes?category=music'),
       ]);
       const t = trackRes.data;
       setCanEdit(t.can_edit === undefined ? true : Boolean(t.can_edit));
@@ -104,11 +110,19 @@ export default function MusicTrackEditPage() {
       setReleaseYear(t.release_year ? String(t.release_year) : '');
       setFullTrackPath(t.full_track_path || null);
       setMinusPath(t.minus_path || null);
-	  setVocalsPath(t.vocals_path || null);
+      setVocalsPath(t.vocals_path || null);
       setVideoClipPath(t.video_clip_path || null);
       setMidiFullPath(t.midi_full_path || null);
       setSubtitlePath(t.subtitle_path || null);
       setSubtitleContent(t.subtitle_content || null);
+      setLottoStartSec(
+        t.lotto_start_sec !== undefined && t.lotto_start_sec !== null
+          ? String(t.lotto_start_sec)
+          : '0'
+      );
+      setLottoUseSubtitles(
+        t.lotto_use_subtitles === undefined ? true : Boolean(Number(t.lotto_use_subtitles))
+      );
       setSelectedThemeIds((t.themes || []).map((th: Theme) => th.id));
       setQuestions(t.questions || []);
       setAllThemes(themesRes.data || []);
@@ -118,9 +132,11 @@ export default function MusicTrackEditPage() {
       setLoading(false);
     }
   };
+
   useEffect(() => {
     loadTrack();
   }, [id]);
+
 
   const toggleTheme = (themeId: number) => {
     setSelectedThemeIds((prev) =>
@@ -138,6 +154,8 @@ export default function MusicTrackEditPage() {
         album: album.trim() || null,
         release_year: releaseYear ? Number(releaseYear) : null,
         theme_ids: selectedThemeIds,
+        lotto_start_sec: lottoStartSec !== '' ? Math.max(0, Number(lottoStartSec)) : 0,
+        lotto_use_subtitles: lottoUseSubtitles ? 1 : 0,
       });
       alert('Данные трека сохранены');
     } catch (err: any) {
@@ -164,6 +182,42 @@ export default function MusicTrackEditPage() {
       setUploadingMp3(false);
     }
   };
+
+  const handleUploadVideoClip = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingVideo(true);
+    try {
+      const res = await api.upload<any>(`/music-tracks/${id}/upload/video`, file);
+      setVideoClipPath(res.data.path);
+    } catch (err: any) {
+      alert(err.message || 'Ошибка загрузки видеоклипа');
+    } finally {
+      setUploadingVideo(false);
+    }
+  };
+
+  const handleDeleteVideoClip = async () => {
+    if (!confirm('Удалить видеоклип трека?')) return;
+    setUploadingVideo(true);
+    try {
+      await api.delete(`/music-tracks/${id}/video`);
+      setVideoClipPath(null);
+    } catch (err: any) {
+      alert(err.message || 'Ошибка удаления видеоклипа');
+    } finally {
+      setUploadingVideo(false);
+    }
+  };
+
+  const handleCaptureLottoStart = (source: 'audio' | 'video') => {
+    const cur =
+      source === 'video'
+        ? videoPreviewRef.current?.currentTime ?? 0
+        : audioPreviewRef.current?.currentTime ?? 0;
+    setLottoStartSec(cur.toFixed(1));
+  };
+
 
   const handleAddQuestion = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -543,6 +597,120 @@ export default function MusicTrackEditPage() {
         onUpdated={loadTrack}
       />
 
+      {/* 2.1. Видеоклип и настройки для Музыкального лото */}
+      <div className="card p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-lg font-semibold">2.1. Видеоклип и воспроизведение в «Музыкальном лото»</h2>
+            <p className="text-xs text-gray-500">
+              Если загружен видеоклип, в лото будет показан он; иначе — воспроизведётся MP3 с обложкой и субтитрами.
+            </p>
+          </div>
+          {subtitlePath && (
+            <span className="badge badge-info">📝 Есть субтитры для караоке-строки</span>
+          )}
+        </div>
+
+        {videoClipPath ? (
+          <div className="p-3 bg-gray-900 rounded-lg border space-y-2">
+            <div className="text-xs text-gray-400">Текущий видеоклип: {videoClipPath}</div>
+            <video
+              ref={videoPreviewRef}
+              controls
+              src={videoClipPath}
+              className="w-full max-h-64 rounded bg-black"
+            />
+          </div>
+        ) : (
+          <div className="text-xs text-gray-400">Видеоклип не загружен (в лото будет играть MP3)</div>
+        )}
+
+        {!isHost && canEdit && (
+          <div className="flex flex-wrap gap-2">
+            <label className="btn-secondary cursor-pointer inline-block">
+              {uploadingVideo ? 'Загрузка видео...' : videoClipPath ? 'Заменить видеоклип' : '🎬 Загрузить видеоклип (.mp4/.webm)'}
+              <input
+                type="file"
+                accept=".mp4,.webm,video/mp4,video/webm"
+                className="hidden"
+                onChange={handleUploadVideoClip}
+                disabled={uploadingVideo}
+              />
+            </label>
+            {videoClipPath && (
+              <button
+                type="button"
+                onClick={handleDeleteVideoClip}
+                disabled={uploadingVideo}
+                className="btn-danger"
+              >
+                🗑 Удалить клип
+              </button>
+            )}
+          </div>
+        )}
+
+        <div className="p-4 rounded-xl bg-blue-50/70 border border-blue-200 space-y-3">
+          <div className="font-semibold text-sm text-blue-950">
+            🎱 Настройки старта трека/клипа при выпадении бочонка в Лото
+          </div>
+          <div className="flex flex-wrap items-end gap-3">
+            <div>
+              <label className="label text-xs">Точка начала (секунды, напр. припев)</label>
+              <input
+                type="number"
+                step="0.5"
+                min="0"
+                className="input w-40 bg-white font-mono"
+                value={lottoStartSec}
+                onChange={(e) => setLottoStartSec(e.target.value)}
+                disabled={!canEdit}
+              />
+            </div>
+            {canEdit && fullTrackPath && (
+              <button
+                type="button"
+                onClick={() => handleCaptureLottoStart('audio')}
+                className="btn-secondary btn-sm"
+              >
+                ⏱ Взять из MP3-плеера
+              </button>
+            )}
+            {canEdit && videoClipPath && (
+              <button
+                type="button"
+                onClick={() => handleCaptureLottoStart('video')}
+                className="btn-secondary btn-sm"
+              >
+                ⏱ Взять из Видеоплеера
+              </button>
+            )}
+            {canEdit && (
+              <button
+                type="button"
+                onClick={handleSaveMeta}
+                disabled={saving}
+                className="btn-primary btn-sm"
+              >
+                {saving ? 'Сохранение...' : 'Сохранить метку'}
+              </button>
+            )}
+          </div>
+
+          <label className="flex items-center gap-2 cursor-pointer pt-1">
+            <input
+              type="checkbox"
+              className="w-4 h-4 rounded text-blue-600"
+              checked={lottoUseSubtitles}
+              onChange={(e) => setLottoUseSubtitles(e.target.checked)}
+              disabled={!canEdit}
+            />
+            <span className="text-sm text-gray-800">
+              Накладывать бегущие субтитры (текст песни) при открытии в Музыкальном лото
+            </span>
+          </label>
+        </div>
+      </div>
 
       {/* 3. Вопросы для Квиза */}
       <div className="card p-6 space-y-4">

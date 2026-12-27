@@ -86,11 +86,11 @@ tailwind.config.js
 tree.txt
 tsconfig.json
 tsconfig.node.json
-vite.config.js
 vite.config.ts
 workers/README.md
 workers/align_lyrics.py
 workers/cut_midi.py
+workers/fetch_lrclib.py
 workers/requirements.txt
 workers/run_align.php
 workers/run_score_vocal.php

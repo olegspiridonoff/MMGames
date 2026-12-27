@@ -1,32 +1,34 @@
 /**
- * ThemesPage — CRUD тематик с выбором цвета и иконки.
+ * ThemesPage — CRUD тематик с разделением на Музыку и Кино.
  */
 
 import { useEffect, useState, FormEvent } from 'react';
 import { api } from '@/shared/utils/api';
-import { Theme, ThemeFormData } from '@/shared/types';
+import { Theme, ThemeCategory, ThemeFormData } from '@/shared/types';
 
-// Популярные цвета для быстрого выбора
 const presetColors = [
   '#EF4444', '#F97316', '#F59E0B', '#10B981', '#14B8A6',
   '#3B82F6', '#6366F1', '#8B5CF6', '#EC4899', '#6B7280',
 ];
 
-// Популярные иконки
 const presetIcons = [
   '🎵', '🎶', '🎸', '🎤', '🎬', '🎭', '🎪', '🎯',
   '🎲', '🎰', '🏆', '⭐', '💎', '🔥', '❤️', '🎄',
-  '🕺', '💃', '🎹', '🎺', '🎻', '🥁', '🎷', '🎸',
+  '🕺', '💃', '🎹', '🎺', '🎻', '🥁', '🎷', '📽️',
+  '💥', '🤟', '💪', '🦸', '🧙', '💏', '💐', '🤡',
+  '👻', '👽', '🤖', '🎞', '📺', '🎼', '🎙', '💣',
 ];
 
 export default function ThemesPage() {
   const [themes, setThemes] = useState<Theme[]>([]);
+  const [categoryFilter, setCategoryFilter] = useState<'all' | ThemeCategory>('all');
   const [isLoading, setIsLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
   const [editingTheme, setEditingTheme] = useState<Theme | null>(null);
   const [formData, setFormData] = useState<ThemeFormData>({
     name: '',
     slug: '',
+    category: 'music',
     description: '',
     color: '#3B82F6',
     icon: '🎵',
@@ -35,7 +37,6 @@ export default function ThemesPage() {
   });
   const [error, setError] = useState('');
 
-  // Загрузка списка тематик
   useEffect(() => {
     loadThemes();
   }, []);
@@ -51,15 +52,16 @@ export default function ThemesPage() {
     }
   };
 
-  // Открыть форму создания
   const handleCreate = () => {
+    const defaultCat: ThemeCategory = categoryFilter === 'movie' ? 'movie' : 'music';
     setEditingTheme(null);
     setFormData({
       name: '',
       slug: '',
+      category: defaultCat,
       description: '',
-      color: '#3B82F6',
-      icon: '🎵',
+      color: defaultCat === 'movie' ? '#8B5CF6' : '#3B82F6',
+      icon: defaultCat === 'movie' ? '🎬' : '🎵',
       sort_order: themes.length,
       is_active: true,
     });
@@ -67,30 +69,28 @@ export default function ThemesPage() {
     setShowForm(true);
   };
 
-  // Открыть форму редактирования
   const handleEdit = (theme: Theme) => {
     setEditingTheme(theme);
     setFormData({
       name: theme.name,
       slug: theme.slug,
+      category: theme.category || 'music',
       description: theme.description || '',
       color: theme.color,
-      icon: theme.icon || '🎵',
+      icon: theme.icon || (theme.category === 'movie' ? '🎬' : '🎵'),
       sort_order: theme.sort_order,
-      is_active: theme.is_active,
+      is_active: Boolean(theme.is_active),
     });
     setError('');
     setShowForm(true);
   };
 
-  // Закрыть форму
   const handleCloseForm = () => {
     setShowForm(false);
     setEditingTheme(null);
     setError('');
   };
 
-  // Сохранение (создание или обновление)
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError('');
@@ -114,7 +114,6 @@ export default function ThemesPage() {
     }
   };
 
-  // Удаление
   const handleDelete = async (theme: Theme) => {
     if (!confirm(`Удалить тематику "${theme.name}"?`)) {
       return;
@@ -128,16 +127,21 @@ export default function ThemesPage() {
     }
   };
 
-  // Переключение активности
   const handleToggleActive = async (theme: Theme) => {
     try {
-      await api.put(`/themes/${theme.id}`, { is_active: !theme.is_active });
+      await api.put(`/themes/${theme.id}`, { is_active: theme.is_active ? 0 : 1 });
       await loadThemes();
     } catch (err) {
       alert('Ошибка: ' + (err instanceof Error ? err.message : 'неизвестная ошибка'));
     }
   };
 
+  const filteredThemes = themes.filter((t) =>
+    categoryFilter === 'all' ? true : (t.category || 'music') === categoryFilter
+  );
+
+  const musicCount = themes.filter((t) => (t.category || 'music') === 'music').length;
+  const movieCount = themes.filter((t) => t.category === 'movie').length;
   if (isLoading) {
     return (
       <div className="flex items-center justify-center h-64">
@@ -148,12 +152,11 @@ export default function ThemesPage() {
 
   return (
     <div className="space-y-6">
-      {/* Заголовок */}
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between flex-wrap gap-4">
         <div>
           <h1 className="text-2xl font-bold text-gray-900">Тематики</h1>
           <p className="text-gray-600 mt-1">
-            Управление категориями для музыки и фильмов
+            Управление категориями отдельно для музыки и фильмов
           </p>
         </div>
         <button onClick={handleCreate} className="btn-primary">
@@ -161,7 +164,43 @@ export default function ThemesPage() {
         </button>
       </div>
 
-      {/* Форма создания/редактирования */}
+      {/* Фильтр по принадлежности */}
+      <div className="flex gap-2 flex-wrap">
+        <button
+          type="button"
+          onClick={() => setCategoryFilter('all')}
+          className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
+            categoryFilter === 'all'
+              ? 'bg-gray-900 text-white'
+              : 'bg-white text-gray-700 border border-gray-200 hover:bg-gray-50'
+          }`}
+        >
+          Все ({themes.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setCategoryFilter('music')}
+          className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
+            categoryFilter === 'music'
+              ? 'bg-blue-600 text-white'
+              : 'bg-white text-gray-700 border border-gray-200 hover:bg-gray-50'
+          }`}
+        >
+          🎵 Музыка ({musicCount})
+        </button>
+        <button
+          type="button"
+          onClick={() => setCategoryFilter('movie')}
+          className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
+            categoryFilter === 'movie'
+              ? 'bg-purple-600 text-white'
+              : 'bg-white text-gray-700 border border-gray-200 hover:bg-gray-50'
+          }`}
+        >
+          🎬 Кино ({movieCount})
+        </button>
+      </div>
+
       {showForm && (
         <div className="card">
           <div className="card-header">
@@ -170,35 +209,59 @@ export default function ThemesPage() {
             </h2>
           </div>
           <form onSubmit={handleSubmit} className="card-body space-y-4">
-            {/* Название */}
             <div>
-              <label className="label">Название *</label>
-              <input
-                type="text"
-                value={formData.name}
-                onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                className="input"
-                placeholder="Например: Дискотека 80-х"
-                required
-              />
+              <label className="label">Принадлежность *</label>
+              <div className="grid grid-cols-2 gap-3 max-w-md">
+                <button
+                  type="button"
+                  onClick={() => setFormData({ ...formData, category: 'music' })}
+                  className={`py-2.5 px-4 rounded-lg border-2 font-medium flex items-center justify-center gap-2 transition-all ${
+                    formData.category === 'music'
+                      ? 'border-blue-600 bg-blue-50 text-blue-700'
+                      : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-50'
+                  }`}
+                >
+                  <span>🎵</span> Музыка
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFormData({ ...formData, category: 'movie' })}
+                  className={`py-2.5 px-4 rounded-lg border-2 font-medium flex items-center justify-center gap-2 transition-all ${
+                    formData.category === 'movie'
+                      ? 'border-purple-600 bg-purple-50 text-purple-700'
+                      : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-50'
+                  }`}
+                >
+                  <span>🎬</span> Кино
+                </button>
+              </div>
             </div>
 
-            {/* Slug */}
-            <div>
-              <label className="label">Slug (URL)</label>
-              <input
-                type="text"
-                value={formData.slug}
-                onChange={(e) => setFormData({ ...formData, slug: e.target.value })}
-                className="input"
-                placeholder="Автоматически из названия"
-              />
-              <p className="text-xs text-gray-500 mt-1">
-                Оставьте пустым для автогенерации
-              </p>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className="label">Название *</label>
+                <input
+                  type="text"
+                  value={formData.name}
+                  onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                  className="input"
+                  placeholder="Например: Дискотека 80-х или Комедии Гайдая"
+                  required
+                />
+              </div>
+
+              <div>
+                <label className="label">Slug (URL)</label>
+                <input
+                  type="text"
+                  value={formData.slug}
+                  onChange={(e) => setFormData({ ...formData, slug: e.target.value })}
+                  className="input"
+                  placeholder="Автоматически из названия"
+                />
+              </div>
             </div>
 
-            {/* Описание */}
             <div>
               <label className="label">Описание</label>
               <textarea
@@ -210,10 +273,9 @@ export default function ThemesPage() {
               />
             </div>
 
-            {/* Цвет */}
             <div>
               <label className="label">Цвет</label>
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-3 flex-wrap">
                 <input
                   type="color"
                   value={formData.color}
@@ -242,10 +304,9 @@ export default function ThemesPage() {
               </div>
             </div>
 
-            {/* Иконка */}
             <div>
               <label className="label">Иконка</label>
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-3 flex-wrap">
                 <input
                   type="text"
                   value={formData.icon}
@@ -268,40 +329,38 @@ export default function ThemesPage() {
               </div>
             </div>
 
-            {/* Порядок сортировки */}
-            <div>
-              <label className="label">Порядок сортировки</label>
-              <input
-                type="number"
-                value={formData.sort_order}
-                onChange={(e) => setFormData({ ...formData, sort_order: parseInt(e.target.value) || 0 })}
-                className="input w-32"
-                min={0}
-              />
+            <div className="flex items-center gap-6 flex-wrap">
+              <div>
+                <label className="label">Порядок сортировки</label>
+                <input
+                  type="number"
+                  value={formData.sort_order}
+                  onChange={(e) => setFormData({ ...formData, sort_order: parseInt(e.target.value) || 0 })}
+                  className="input w-32"
+                  min={0}
+                />
+              </div>
+
+              <div className="flex items-center gap-3 pt-5">
+                <input
+                  type="checkbox"
+                  id="is_active"
+                  checked={formData.is_active}
+                  onChange={(e) => setFormData({ ...formData, is_active: e.target.checked })}
+                  className="w-5 h-5 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+                />
+                <label htmlFor="is_active" className="text-sm font-medium text-gray-700">
+                  Активна (отображается в списках)
+                </label>
+              </div>
             </div>
 
-            {/* Активность */}
-            <div className="flex items-center gap-3">
-              <input
-                type="checkbox"
-                id="is_active"
-                checked={formData.is_active}
-                onChange={(e) => setFormData({ ...formData, is_active: e.target.checked })}
-                className="w-5 h-5 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
-              />
-              <label htmlFor="is_active" className="text-sm font-medium text-gray-700">
-                Активна (отображается в списке)
-              </label>
-            </div>
-
-            {/* Ошибка */}
             {error && (
               <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-lg text-sm">
                 {error}
               </div>
             )}
 
-            {/* Кнопки */}
             <div className="flex gap-3 pt-4">
               <button type="submit" className="btn-primary">
                 {editingTheme ? 'Сохранить' : 'Создать'}
@@ -314,7 +373,6 @@ export default function ThemesPage() {
         </div>
       )}
 
-      {/* Список тематик */}
       <div className="card">
         <div className="table-container">
           <table className="table">
@@ -322,65 +380,84 @@ export default function ThemesPage() {
               <tr>
                 <th className="w-12">#</th>
                 <th>Иконка</th>
+                <th>Категория</th>
                 <th>Название</th>
                 <th>Slug</th>
                 <th>Цвет</th>
-                <th>Треки</th>
-                <th>Фильмы</th>
+                <th>Контент</th>
                 <th>Статус</th>
                 <th className="w-32">Действия</th>
               </tr>
             </thead>
             <tbody>
-              {themes.length === 0 ? (
+              {filteredThemes.length === 0 ? (
                 <tr>
                   <td colSpan={9} className="text-center py-8 text-gray-500">
-                    Нет тематик. Создайте первую!
+                    Нет тематик в выбранной категории.
                   </td>
                 </tr>
               ) : (
-                themes.map((theme, index) => (
-                  <tr key={theme.id}>
-                    <td className="text-gray-500">{index + 1}</td>
-                    <td className="text-2xl">{theme.icon || '🏷️'}</td>
-                    <td className="font-medium">{theme.name}</td>
-                    <td className="text-gray-500 font-mono text-sm">{theme.slug}</td>
-                    <td>
-                      <div
-                        className="w-8 h-8 rounded-full border-2 border-white shadow-sm"
-                        style={{ backgroundColor: theme.color }}
-                      />
-                    </td>
-                    <td>{theme.track_count ?? '—'}</td>
-                    <td>{theme.movie_count ?? '—'}</td>
-                    <td>
-                      <button
-                        onClick={() => handleToggleActive(theme)}
-                        className={`badge ${theme.is_active ? 'badge-success' : 'badge-danger'} cursor-pointer hover:opacity-80`}
-                      >
-                        {theme.is_active ? 'Активна' : 'Скрыта'}
-                      </button>
-                    </td>
-                    <td>
-                      <div className="flex gap-2">
-                        <button
-                          onClick={() => handleEdit(theme)}
-                          className="text-blue-600 hover:text-blue-800"
-                          title="Редактировать"
+                filteredThemes.map((theme, index) => {
+                  const isMovie = theme.category === 'movie';
+                  return (
+                    <tr key={theme.id}>
+                      <td className="text-gray-500">{index + 1}</td>
+                      <td className="text-2xl">{theme.icon || (isMovie ? '🎬' : '🎵')}</td>
+                      <td>
+                        <span
+                          className={`badge ${
+                            isMovie
+                              ? 'bg-purple-100 text-purple-800'
+                              : 'bg-blue-100 text-blue-800'
+                          }`}
                         >
-                          ✏️
-                        </button>
+                          {isMovie ? '🎬 Кино' : '🎵 Музыка'}
+                        </span>
+                      </td>
+                      <td className="font-medium">{theme.name}</td>
+                      <td className="text-gray-500 font-mono text-sm">{theme.slug}</td>
+                      <td>
+                        <div
+                          className="w-8 h-8 rounded-full border-2 border-white shadow-sm"
+                          style={{ backgroundColor: theme.color }}
+                        />
+                      </td>
+                      <td className="text-sm text-gray-600">
+                        {isMovie
+                          ? `🎬 ${theme.movie_count ?? 0} фильмов`
+                          : `🎵 ${theme.track_count ?? 0} треков`}
+                      </td>
+                      <td>
                         <button
-                          onClick={() => handleDelete(theme)}
-                          className="text-red-600 hover:text-red-800"
-                          title="Удалить"
+                          onClick={() => handleToggleActive(theme)}
+                          className={`badge ${
+                            theme.is_active ? 'badge-success' : 'badge-danger'
+                          } cursor-pointer hover:opacity-80`}
                         >
-                          🗑️
+                          {theme.is_active ? 'Активна' : 'Скрыта'}
                         </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))
+                      </td>
+                      <td>
+                        <div className="flex gap-2">
+                          <button
+                            onClick={() => handleEdit(theme)}
+                            className="text-blue-600 hover:text-blue-800"
+                            title="Редактировать"
+                          >
+                            ✏️
+                          </button>
+                          <button
+                            onClick={() => handleDelete(theme)}
+                            className="text-red-600 hover:text-red-800"
+                            title="Удалить"
+                          >
+                            🗑️
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
               )}
             </tbody>
           </table>

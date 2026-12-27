@@ -342,6 +342,18 @@ class MusicTracksController
                 $params[":{$dbColumn}"] = $value;
             }
         }
+		
+        $lottoStart = $request->input('lotto_start_sec');
+        if ($lottoStart !== null) {
+            $updates[] = 'lotto_start_sec = :lotto_start_sec';
+            $params[':lotto_start_sec'] = max(0.0, (float) $lottoStart);
+        }
+
+        $lottoUseSubtitles = $request->input('lotto_use_subtitles');
+        if ($lottoUseSubtitles !== null) {
+            $updates[] = 'lotto_use_subtitles = :lotto_use_subtitles';
+            $params[':lotto_use_subtitles'] = (int) $lottoUseSubtitles ? 1 : 0;
+        }
 
         if (!empty($updates)) {
             $sql = 'UPDATE music_tracks SET ' . implode(', ', $updates) . ' WHERE id = :id';
@@ -413,7 +425,7 @@ class MusicTracksController
      */
     public function uploadTrack(Request $request, int $id): void
     {
-        $this->uploadMedia($request, $id, 'full_track_path', 'music', ['mp3']);
+        $this->uploadMedia($request, $id, 'full_track_path', 'music', ['mp3'], ['has_lotto_entry' => 1]);
     }
 
     /**
@@ -426,7 +438,42 @@ class MusicTracksController
             Response::error('Ведущим запрещена загрузка видеофайлов', 403);
             return;
         }
-        $this->uploadMedia($request, $id, 'video_clip_path', 'video', ['mp4', 'webm'], ['has_voice_show' => 1]);
+        $this->uploadMedia($request, $id, 'video_clip_path', 'video', ['mp4', 'webm'], [
+            'has_voice_show'  => 1,
+            'has_lotto_entry' => 1,
+        ]);
+    }
+    /**
+     * DELETE /api/v1/music-tracks/{id}/video
+     * Удалить видеоклип трека.
+     */
+    public function deleteVideo(Request $request, int $id): void
+    {
+        $auth = $this->getAuthContext($request);
+        if ($auth['role'] === 'host') {
+            Response::error('Ведущим запрещено удаление видеофайлов', 403);
+            return;
+        }
+
+        $db = Database::getInstance();
+        $track = $db->fetch('SELECT * FROM music_tracks WHERE id = :id', [':id' => $id]);
+        if (!$track) {
+            Response::notFound('Music track not found');
+            return;
+        }
+
+        if (!empty($track['video_clip_path'])) {
+            $uploader = new FileUploader();
+            $uploader->delete($track['video_clip_path']);
+        }
+
+        $hasAudio = !empty($track['full_track_path']) ? 1 : 0;
+        $db->execute(
+            'UPDATE music_tracks SET video_clip_path = NULL, has_lotto_entry = :has_lotto WHERE id = :id',
+            [':has_lotto' => $hasAudio, ':id' => $id]
+        );
+
+        Response::success(['deleted' => true]);
     }
 
 

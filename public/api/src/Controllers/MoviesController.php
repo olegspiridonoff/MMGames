@@ -258,6 +258,12 @@ class MoviesController
 
         $updates = [];
         $params = [':id' => $id];
+		$lottoStart = $request->input('lotto_start_sec');
+        if ($lottoStart !== null) {
+            $updates[] = 'lotto_start_sec = :lotto_start_sec';
+            $params[':lotto_start_sec'] = max(0.0, (float) $lottoStart);
+        }
+
 
         $fields = [
             'title'            => 'title',

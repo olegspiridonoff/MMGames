@@ -1,6 +1,6 @@
 <?php
 /**
- * ThemesController — CRUD для тематик/категорий.
+ * ThemesController — CRUD для тематик/категорий (Музыка и Кино).
  */
 
 declare(strict_types=1);
@@ -15,28 +15,48 @@ class ThemesController
 {
     /**
      * GET /api/v1/themes
-     * Список всех тематик.
+     * Список всех тематик с подсчётом треков и фильмов.
      */
     public function index(Request $request): void
     {
         $db = Database::getInstance();
 
         $activeOnly = $request->query('active');
+        $category = $request->query('category');
         $sort = $request->query('sort', 'sort_order');
 
-        $sql = 'SELECT * FROM themes';
+        $sql = 'SELECT t.*,
+                       (SELECT COUNT(*) FROM music_track_themes mtt WHERE mtt.theme_id = t.id) AS track_count,
+                       (SELECT COUNT(*) FROM movie_themes mt WHERE mt.theme_id = t.id) AS movie_count
+                FROM themes t';
+        $conditions = [];
         $params = [];
 
         if ($activeOnly !== null) {
-            $sql .= ' WHERE is_active = :active';
+            $conditions[] = 't.is_active = :active';
             $params[':active'] = (int) $activeOnly;
+        }
+
+        if ($category !== null && in_array($category, ['music', 'movie'], true)) {
+            $conditions[] = 't.category = :category';
+            $params[':category'] = $category;
+        }
+
+        if (!empty($conditions)) {
+            $sql .= ' WHERE ' . implode(' AND ', $conditions);
         }
 
         $allowedSorts = ['sort_order', 'name', 'created_at'];
         $sortField = in_array($sort, $allowedSorts, true) ? $sort : 'sort_order';
-        $sql .= " ORDER BY {$sortField} ASC";
+        $sql .= " ORDER BY t.{$sortField} ASC, t.id ASC";
 
         $themes = $db->fetchAll($sql, $params);
+
+        foreach ($themes as &$item) {
+            $item['track_count'] = (int) ($item['track_count'] ?? 0);
+            $item['movie_count'] = (int) ($item['movie_count'] ?? 0);
+        }
+        unset($item);
 
         Response::success($themes);
     }
@@ -56,23 +76,18 @@ class ThemesController
             return;
         }
 
-        // Подсчитываем количество треков и фильмов
-        $trackCount = (int) $db->fetchColumn(
+        $theme['track_count'] = (int) $db->fetchColumn(
             'SELECT COUNT(*) FROM music_track_themes WHERE theme_id = :id',
             [':id' => $id]
         );
 
-        $movieCount = (int) $db->fetchColumn(
+        $theme['movie_count'] = (int) $db->fetchColumn(
             'SELECT COUNT(*) FROM movie_themes WHERE theme_id = :id',
             [':id' => $id]
         );
 
-        $theme['track_count'] = $trackCount;
-        $theme['movie_count'] = $movieCount;
-
         Response::success($theme);
     }
-
     /**
      * POST /api/v1/themes
      * Создать новую тематику.
@@ -83,40 +98,48 @@ class ThemesController
 
         $name = trim((string) $request->input('name', ''));
         $slug = trim((string) $request->input('slug', ''));
+        $category = trim((string) $request->input('category', 'music'));
         $description = $request->input('description');
         $color = trim((string) $request->input('color', '#3B82F6'));
         $icon = $request->input('icon');
         $sortOrder = (int) $request->input('sort_order', 0);
 
-        // Валидация
         if (empty($name)) {
             Response::error('Theme name is required', 422);
             return;
         }
 
-        // Генерируем slug, если не указан
-        if (empty($slug)) {
-            $slug = $this->generateSlug($name);
+        if (!in_array($category, ['music', 'movie'], true)) {
+            $category = 'music';
         }
 
-        // Проверяем уникальность slug
+        if (empty($slug)) {
+            $slug = $this->generateSlug($name);
+            if ($category === 'movie') {
+                $existingSameSlug = $db->fetch('SELECT id FROM themes WHERE slug = :slug', [':slug' => $slug]);
+                if ($existingSameSlug) {
+                    $slug .= '-movie';
+                }
+            }
+        }
+
         $existing = $db->fetch('SELECT id FROM themes WHERE slug = :slug', [':slug' => $slug]);
         if ($existing) {
             Response::error('Theme with this slug already exists', 422);
             return;
         }
 
-        // Валидация цвета (HEX формат)
         if (!preg_match('/^#[0-9A-Fa-f]{6}$/', $color)) {
             $color = '#3B82F6';
         }
 
         $id = $db->insert(
-            'INSERT INTO themes (name, slug, description, color, icon, sort_order) 
-             VALUES (:name, :slug, :description, :color, :icon, :sort_order)',
+            'INSERT INTO themes (name, slug, category, description, color, icon, sort_order) 
+             VALUES (:name, :slug, :category, :description, :color, :icon, :sort_order)',
             [
                 ':name'        => $name,
                 ':slug'        => $slug,
+                ':category'    => $category,
                 ':description' => $description,
                 ':color'       => $color,
                 ':icon'        => $icon,
@@ -143,7 +166,6 @@ class ThemesController
             return;
         }
 
-        // Собираем поля для обновления
         $updates = [];
         $params = [':id' => $id];
 
@@ -164,7 +186,6 @@ class ThemesController
             if (empty($slug)) {
                 $slug = $this->generateSlug($name ?? $theme['name']);
             }
-            // Проверяем уникальность slug (исключая текущую запись)
             $existing = $db->fetch(
                 'SELECT id FROM themes WHERE slug = :slug AND id != :id',
                 [':slug' => $slug, ':id' => $id]
@@ -175,6 +196,12 @@ class ThemesController
             }
             $updates[] = 'slug = :slug';
             $params[':slug'] = $slug;
+        }
+
+        $category = $request->input('category');
+        if ($category !== null && in_array($category, ['music', 'movie'], true)) {
+            $updates[] = 'category = :category';
+            $params[':category'] = $category;
         }
 
         $description = $request->input('description');
@@ -242,12 +269,8 @@ class ThemesController
         Response::noContent();
     }
 
-    /**
-     * Генерация slug из названия.
-     */
     private function generateSlug(string $name): string
     {
-        // Транслитерация кириллицы в латиницу
         $translitMap = [
             'а' => 'a', 'б' => 'b', 'в' => 'v', 'г' => 'g', 'д' => 'd',
             'е' => 'e', 'ё' => 'yo', 'ж' => 'zh', 'з' => 'z', 'и' => 'i',

@@ -79,7 +79,7 @@ export default function QuizBuilderPage() {
     try {
       const [sessRes, themesRes, tracksRes] = await Promise.all([
         api.get<any>(`/quiz-sessions?type=${targetType}`),
-        api.get<any>('/themes'),
+        api.get<any>(`/themes?category=${targetType}`),
         api.get<any>('/music-tracks'),
       ]);
       setSessions(sessRes.data || []);
@@ -97,8 +97,10 @@ export default function QuizBuilderPage() {
     setActiveSession(null);
     setBankQuestions([]);
     setPickerRound(null);
+    setSelectedThemeIds([]);
     loadInitial(quizType);
   }, [quizType]);
+
 
   const loadSessionDetails = async (id: number) => {
     try {

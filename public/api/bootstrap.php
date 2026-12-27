@@ -116,7 +116,8 @@ $request = Request::capture();
 try {
     $router->dispatch($request);
 } catch (\Throwable $e) {
-    $code = $e->getCode();
+    $rawCode = $e->getCode();
+    $code = is_int($rawCode) ? $rawCode : (is_numeric($rawCode) ? (int) $rawCode : 500);
     if ($code < 100 || $code > 599) {
         $code = 500;
     }

@@ -18,8 +18,10 @@ import VoiceShowBuilderPage from './admin/pages/VoiceShowBuilderPage';
 import VoiceShowGameScreen from './game/pages/VoiceShowGameScreen';
 import VoiceMicMobilePage from './game/pages/VoiceMicMobilePage';
 import VoiceJuryPage from './game/pages/VoiceJuryPage';
+import LottoBuilderPage from './admin/pages/LottoBuilderPage';
+import LottoGameScreen from './game/pages/LottoGameScreen';
 
-const LottoGameScreen = () => <PlaceholderPage title="Лото — Игровой экран" isGame />;
+
 const MelodyGameScreen = () => <PlaceholderPage title="Угадай мелодию — Игровой экран" isGame />;
 const JeopardyGameScreen = () => <PlaceholderPage title="Своя игра — Игровой экран" isGame />;
 
@@ -39,7 +41,7 @@ export default function App() {
           <Route path="movies" element={<MoviesPage />} />
           <Route path="movies/:id" element={<MovieEditPage />} />
           <Route path="quiz" element={<QuizBuilderPage />} />
-          <Route path="lotto" element={<PlaceholderPage title="Лото" />} />
+          <Route path="lotto" element={<LottoBuilderPage />} />
           <Route path="melody" element={<PlaceholderPage title="Мелодия" />} />
           <Route path="jeopardy" element={<PlaceholderPage title="Своя игра" />} />
           <Route path="voice" element={<VoiceShowBuilderPage />} />

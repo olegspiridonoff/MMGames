@@ -87,6 +87,8 @@ $router->post('/api/v1/auth/logout', [AuthController::class, 'logout']);
 $router->get('/api/v1/auth/check', [AuthController::class, 'check']);
 $router->post('/api/v1/auth/jury', [AuthController::class, 'juryAuth']);
 $router->post('/api/v1/game/voice/{session_key}/state', [VoiceShowController::class, 'updatePublicGameState']);
+$router->get('/api/v1/game/lotto/{session_key}', [LottoController::class, 'publicGameData']);
+$router->post('/api/v1/game/lotto/{session_key}/state', [LottoController::class, 'updatePublicGameState']);
 // ============================================================
 // ЗАЩИЩЁННЫЕ МАРШРУТЫ (требуют Bearer-токен)
 // ============================================================
@@ -133,6 +135,7 @@ $router->group('/api/v1', function (Router $router) {
     $router->post('/music-tracks/{id}/align-lyrics', [MusicTracksController::class, 'alignLyrics']);
     $router->get('/music-tracks/{id}/align-status', [MusicTracksController::class, 'alignStatus']);
     $router->post('/music-tracks/{id}/search-lrclib', [MusicTracksController::class, 'searchLrclib']);
+    $router->delete('/music-tracks/{id}/video', [MusicTracksController::class, 'deleteVideo']);
 
 
     // ---------- Фильмы ----------
@@ -183,6 +186,11 @@ $router->group('/api/v1', function (Router $router) {
     $router->post('/lotto-sessions/{id}/generate-cards', [LottoController::class, 'generateCards']);
     $router->get('/lotto-sessions/{id}/cards', [LottoController::class, 'listCards']);
     $router->get('/lotto-sessions/{id}/print-cards', [LottoController::class, 'printCards']);
+    $router->post('/lotto-sessions/{id}/auto-generate', [LottoController::class, 'autoGenerate']);
+    $router->post('/lotto-sessions/{id}/upload-bg', [LottoController::class, 'uploadBackground']);
+    $router->post('/lotto-sessions/{id}/upload-victory', [LottoController::class, 'uploadVictoryMedia']);
+    $router->post('/lotto-sessions/{id}/upload-bg-music', [LottoController::class, 'uploadBackgroundMusic']);
+    $router->delete('/lotto-sessions/{id}/bg-music', [LottoController::class, 'deleteBackgroundMusic']);
 
     // ---------- Угадай мелодию ----------
     $router->get('/melody-sessions', [MelodyController::class, 'index']);

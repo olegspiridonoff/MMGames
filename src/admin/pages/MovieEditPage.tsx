@@ -199,7 +199,7 @@ export default function MovieEditPage() {
     try {
       const [movieRes, themesRes] = await Promise.all([
         api.get<any>(`/movies/${id}`),
-        api.get<any>('/themes'),
+        api.get<any>('/themes?category=movie'),
       ]);
       const m = movieRes.data;
       setCanEdit(m.can_edit === undefined ? true : Boolean(m.can_edit));
