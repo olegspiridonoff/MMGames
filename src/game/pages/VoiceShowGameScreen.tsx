@@ -15,6 +15,7 @@ import {
   WebRtcIceCandidatePayload,
 } from '../../shared/types/voice';
 import { parseEnhancedLrc } from '../../shared/utils/lrcParser';
+import { getKaraokeCountdown } from '../../shared/utils/karaokeCountdown';
 
 interface PublicVoicePayload {
   game_session: {
@@ -612,6 +613,15 @@ export default function VoiceShowGameScreen() {
     return idx;
   }, [lyricsLines, currentSec]);
 
+  /** Обратный отсчёт 3-2-1 перед вступлением вокала — только во время выступления. */
+  const countdown = useMemo(
+    () =>
+      phase === 'performing' && isPlaying
+        ? getKaraokeCountdown(lyricsLines, currentSec)
+        : null,
+    [phase, isPlaying, lyricsLines, currentSec]
+  );
+
   const teleprompterRef = useRef<HTMLDivElement | null>(null);
   const lineRefs = useRef<(HTMLParagraphElement | null)[]>([]);
 
@@ -833,6 +843,24 @@ export default function VoiceShowGameScreen() {
 
                 {lyricsLines.length > 0 && (
                   <div className="absolute bottom-5 inset-x-4 md:inset-x-10 bg-black/75 backdrop-blur-md border border-white/15 rounded-2xl px-6 py-4 text-center shadow-2xl pointer-events-none">
+                    {countdown !== null && (
+                      <div className="mb-2 flex items-center justify-center gap-3">
+                        <span className="px-4 py-1.5 rounded-xl bg-amber-400 text-slate-950 font-black text-3xl md:text-4xl tabular-nums leading-none animate-pulse shadow-[0_0_22px_rgba(251,191,36,0.75)]">
+                          {countdown.count}
+                        </span>
+                        <div>
+                          <div className="text-xs md:text-sm uppercase tracking-[0.2em] font-bold text-amber-200">
+                            Приготовьтесь...
+                          </div>
+                          <div className="mt-1 h-1.5 w-24 md:w-32 bg-white/15 rounded-full overflow-hidden">
+                            <div
+                              className="h-full bg-amber-400 rounded-full"
+                              style={{ width: `${Math.round(countdown.progress * 100)}%` }}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    )}
                     {activeLineIndex >= 0 && lyricsLines[activeLineIndex] ? (
                       <div className="space-y-1.5">
                         <p className="text-2xl md:text-4xl font-black drop-shadow-[0_2px_10px_rgba(0,0,0,0.9)]">
@@ -876,14 +904,25 @@ export default function VoiceShowGameScreen() {
                           )}
                         </p>
                         {activeLineIndex + 1 < lyricsLines.length && (
-                          <p className="text-base md:text-xl text-white/70 font-semibold">
+                          <p
+                            className={`text-base md:text-xl font-semibold ${
+                              countdown !== null &&
+                              countdown.targetLineIndex === activeLineIndex + 1
+                                ? 'text-amber-300'
+                                : 'text-white/70'
+                            }`}
+                          >
                             {lyricsLines[activeLineIndex + 1].text}
                           </p>
                         )}
                       </div>
                     ) : (
-                      <p className="text-lg md:text-2xl text-white/80 font-bold">
-                        {lyricsLines[0]?.text}
+                      <p
+                        className={`text-lg md:text-2xl font-bold ${
+                          countdown !== null ? 'text-amber-300' : 'text-white/80'
+                        }`}
+                      >
+                        {lyricsLines[countdown?.targetLineIndex ?? 0]?.text}
                       </p>
                     )}
                   </div>
@@ -895,6 +934,29 @@ export default function VoiceShowGameScreen() {
                 ref={teleprompterRef}
                 className="relative flex-1 w-full bg-black/40 border border-white/10 rounded-3xl px-6 py-8 overflow-y-auto scroll-smooth text-center"
               >
+                {countdown !== null && (
+                  <div className="sticky top-3 z-10 mb-4 flex justify-center pointer-events-none">
+                    <div className="flex items-center gap-4 px-5 py-3 rounded-2xl bg-black/70 border border-amber-400/60 backdrop-blur-md shadow-[0_0_30px_rgba(251,191,36,0.45)]">
+                      <span className="px-5 py-2 rounded-xl bg-amber-400 text-slate-950 font-black text-5xl md:text-6xl tabular-nums leading-none animate-pulse">
+                        {countdown.count}
+                      </span>
+                      <div>
+                        <div className="text-sm uppercase tracking-[0.25em] font-bold text-amber-200">
+                          Приготовьтесь...
+                        </div>
+                        <div className="mt-1 text-base md:text-lg text-white/85 font-semibold max-w-md">
+                          {lyricsLines[countdown.targetLineIndex]?.text}
+                        </div>
+                        <div className="mt-2 h-1.5 w-40 bg-white/15 rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-amber-400 rounded-full"
+                            style={{ width: `${Math.round(countdown.progress * 100)}%` }}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
                 {lyricsLines.length === 0 ? (
                   <div className="h-full flex items-center justify-center text-2xl font-bold text-purple-200">
                     🎶 {currentPerf.track?.artist} — {currentPerf.track?.title}
@@ -905,6 +967,7 @@ export default function VoiceShowGameScreen() {
                       const isCur = idx === activeLineIndex;
                       const isNext = idx === activeLineIndex + 1;
                       const isPast = activeLineIndex >= 0 && idx < activeLineIndex;
+                      const isTarget = countdown !== null && countdown.targetLineIndex === idx;
                       const nextLineTime =
                         idx + 1 < lyricsLines.length ? lyricsLines[idx + 1].timeSec : null;
 
@@ -917,11 +980,13 @@ export default function VoiceShowGameScreen() {
                           className={`transition-all duration-300 ease-out transform ${
                             isCur
                               ? 'text-4xl md:text-5xl font-black scale-105 translate-y-0 drop-shadow-[0_0_20px_rgba(251,191,36,0.35)]'
-                              : isNext
-                                ? 'text-2xl md:text-3xl text-white font-bold translate-y-0 opacity-95'
-                                : isPast
-                                  ? 'text-xl text-white/30 -translate-y-0.5'
-                                  : 'text-2xl text-white/60 font-medium translate-y-1'
+                              : isTarget
+                                ? 'text-3xl md:text-4xl text-amber-300 font-black translate-y-0 opacity-100 drop-shadow-[0_0_14px_rgba(251,191,36,0.3)]'
+                                : isNext
+                                  ? 'text-2xl md:text-3xl text-white font-bold translate-y-0 opacity-95'
+                                  : isPast
+                                    ? 'text-xl text-white/30 -translate-y-0.5'
+                                    : 'text-2xl text-white/60 font-medium translate-y-1'
                           }`}
                         >
                           {isCur && line.words.length > 0 ? (

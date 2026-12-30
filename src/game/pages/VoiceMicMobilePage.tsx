@@ -10,6 +10,7 @@ import {
   WebRtcIceCandidatePayload,
 } from '../../shared/types/voice';
 import { parseEnhancedLrc } from '../../shared/utils/lrcParser';
+import { getKaraokeCountdown } from '../../shared/utils/karaokeCountdown';
 
 interface PublicVoicePayload {
   game_session: {
@@ -378,6 +379,15 @@ export default function VoiceMicMobilePage() {
     return idx;
   }, [lyricsLines, currentPlaySec]);
 
+  /** Обратный отсчёт 3-2-1 перед вступлением вокала — только во время воспроизведения. */
+  const countdown = useMemo(
+    () =>
+      data?.game_session.state?.is_playing
+        ? getKaraokeCountdown(lyricsLines, currentPlaySec)
+        : null,
+    [data?.game_session.state?.is_playing, lyricsLines, currentPlaySec]
+  );
+
   useEffect(() => {
     const container = teleprompterRef.current;
     if (!container) return;
@@ -494,7 +504,31 @@ export default function VoiceMicMobilePage() {
       </div>
 
       {/* Суфлёр с текстом песни */}
-      <main ref={teleprompterRef} className="flex-1 p-4 overflow-y-auto">
+      <main ref={teleprompterRef} className="relative flex-1 p-4 overflow-y-auto">
+        {countdown !== null && (
+          <div className="sticky top-2 z-10 mb-3 flex justify-center pointer-events-none">
+            <div className="flex items-center gap-3 px-4 py-2.5 rounded-2xl bg-black/75 border border-amber-400/60 backdrop-blur-md shadow-[0_0_24px_rgba(251,191,36,0.5)]">
+              <span className="px-4 py-1.5 rounded-xl bg-amber-400 text-slate-950 font-black text-4xl tabular-nums leading-none animate-pulse">
+                {countdown.count}
+              </span>
+              <div>
+                <div className="text-[11px] uppercase tracking-[0.2em] font-bold text-amber-200">
+                  Приготовьтесь...
+                </div>
+                <div className="mt-0.5 text-sm text-white/85 font-semibold max-w-[240px]">
+                  {lyricsLines[countdown.targetLineIndex]?.text}
+                </div>
+                <div className="mt-1.5 h-1.5 w-28 bg-white/15 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-amber-400 rounded-full"
+                    style={{ width: `${Math.round(countdown.progress * 100)}%` }}
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
         {currentPerf?.track && (
           <div className="text-center mb-4">
             <div className="text-xs uppercase tracking-wider text-purple-300">Сейчас поём</div>
@@ -513,6 +547,7 @@ export default function VoiceMicMobilePage() {
             {lyricsLines.map((line, idx) => {
               const isCurrent = idx === activeLineIndex;
               const isPast = activeLineIndex >= 0 && idx < activeLineIndex;
+              const isTarget = countdown !== null && countdown.targetLineIndex === idx;
               const nextLineTime =
                 idx + 1 < lyricsLines.length ? lyricsLines[idx + 1].timeSec : null;
 
@@ -525,9 +560,11 @@ export default function VoiceMicMobilePage() {
                   className={`transition-all duration-200 leading-relaxed ${
                     isCurrent
                       ? 'text-2xl font-extrabold scale-105'
-                      : isPast
-                        ? 'text-base text-gray-500'
-                        : 'text-lg text-white/85 font-medium'
+                      : isTarget
+                        ? 'text-xl font-extrabold text-amber-300 scale-[1.03]'
+                        : isPast
+                          ? 'text-base text-gray-500'
+                          : 'text-lg text-white/85 font-medium'
                   }`}
                 >
                   {isCurrent && line.words.length > 0 ? (

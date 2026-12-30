@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, useRef } from 'react';
 
 export interface VoiceTrackItem {
   id: number;
@@ -117,6 +117,48 @@ function HighlightText({ text, tokens }: { text: string; tokens: string[] }) {
         )
       )}
     </>
+  );
+}
+
+/**
+ * Превью видеоклипа в плитке: по умолчанию кадр на ~25 с (первый кадр клипа обычно чёрный),
+ * при наведении — проигрывание, при уходе — пауза и возврат к кадру превью.
+ */
+function TrackVideoPreview({ src }: { src: string }) {
+  const previewTimeRef = useRef<number>(0);
+  const isHoveredRef = useRef<boolean>(false);
+
+  return (
+    <video
+      src={src}
+      muted
+      playsInline
+      preload="metadata"
+      onLoadedMetadata={(e) => {
+        const video = e.currentTarget;
+        const dur = video.duration;
+        const target =
+          Number.isFinite(dur) && dur > 32
+            ? 25
+            : Number.isFinite(dur) && dur > 4
+              ? Math.max(1, dur * 0.35)
+              : 0;
+        previewTimeRef.current = target;
+        if (!isHoveredRef.current && target > 0) {
+          video.currentTime = target;
+        }
+      }}
+      onMouseEnter={(e) => {
+        isHoveredRef.current = true;
+        e.currentTarget.play().catch(() => {});
+      }}
+      onMouseLeave={(e) => {
+        isHoveredRef.current = false;
+        e.currentTarget.pause();
+        e.currentTarget.currentTime = previewTimeRef.current;
+      }}
+      className="w-full h-full object-cover opacity-90 group-hover:opacity-100 transition"
+    />
   );
 }
 
@@ -398,17 +440,7 @@ export default function VoiceTrackPickerModal({
                     {/* Превью плитки: видеоклип или обложка с фрагментом текста */}
                     <div className="relative h-36 bg-gradient-to-br from-slate-900 via-purple-950 to-indigo-950 text-white overflow-hidden">
                       {track.video_clip_path ? (
-                        <video
-                          src={track.video_clip_path}
-                          muted
-                          preload="metadata"
-                          onMouseEnter={(e) => e.currentTarget.play().catch(() => {})}
-                          onMouseLeave={(e) => {
-                            e.currentTarget.pause();
-                            e.currentTarget.currentTime = 0;
-                          }}
-                          className="w-full h-full object-cover opacity-90 group-hover:opacity-100 transition"
-                        />
+                        <TrackVideoPreview src={track.video_clip_path} />
                       ) : snippet ? (
                         <div className="p-3 h-full flex flex-col justify-center text-center bg-black/20">
                           <div className="text-[11px] leading-snug text-purple-100/90 whitespace-pre-line line-clamp-4 italic">
