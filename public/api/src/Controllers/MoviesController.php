@@ -465,12 +465,19 @@ class MoviesController
             : $parseSec($request->input('end_time'));
         $duration = $endSec - $startSec;
 
-        if ($sourcePath === '' || !file_exists($sourcePath)) {
-            Response::error('Исходный видеофайл не найден на сервере', 422);
+        if (!is_finite($startSec) || !is_finite($endSec) || $startSec < 0) {
+            Response::error('Некорректные границы фрагмента', 422);
             return;
         }
         if ($duration <= 0.5) {
             Response::error('Длительность фрагмента должна быть больше 0.5 секунды', 422);
+            return;
+        }
+
+        // Путь берётся только из библиотеки MOVIES_LIBRARY_PATH — иначе FFmpeg читал бы любой файл сервера
+        $sourceFile = $this->resolveSafeLibraryFile($sourcePath);
+        if ($sourceFile === null) {
+            Response::error('Исходный видеофайл не найден в папке MOVIES_LIBRARY_PATH', 422);
             return;
         }
 
@@ -492,7 +499,6 @@ class MoviesController
         $jobFile = $videoDir . DIRECTORY_SEPARATOR . 'job_' . $jobId . '.json';
         $doneFlag = $videoDir . DIRECTORY_SEPARATOR . 'job_' . $jobId . '.done';
         $logFile = $videoDir . DIRECTORY_SEPARATOR . 'job_' . $jobId . '.log';
-        $batFile = $videoDir . DIRECTORY_SEPARATOR . 'job_' . $jobId . '.bat';
 
         file_put_contents($jobFile, json_encode([
             'status'       => 'processing',
@@ -502,21 +508,124 @@ class MoviesController
             'out_filename' => $outFilename,
             'done_flag'    => $doneFlag,
             'log_file'     => $logFile,
-            'bat_file'     => $batFile,
         ], JSON_UNESCAPED_UNICODE));
 
         $ffmpegBin = getenv('FFMPEG_PATH') ?: 'ffmpeg';
-        // Создаём .bat в UTF-8 (chcp 65001), чтобы кириллица в путях Windows передавалась без искажений
-        $batContent = "@echo off\r\n"
-            . "chcp 65001 >nul\r\n"
-            . "\"{$ffmpegBin}\" -y -hide_banner -loglevel error -ss {$startSec} -i \"{$sourcePath}\" -t {$duration} "
-            . "-threads 0 -vf \"scale='min(1280,iw)':-2\" -c:v libx264 -preset ultrafast -crf 24 -c:a aac -b:a 128k -movflags +faststart \"{$outFullPath}\" 2>\"{$logFile}\"\r\n"
-            . "echo %ERRORLEVEL% >\"{$doneFlag}\"\r\n";
 
-        file_put_contents($batFile, $batContent);
+        // Аргументы передаются массивом (CreateProcess напрямую, без cmd.exe и .bat-файлов)
+        $ffmpegArgs = [
+            '-y',
+            '-hide_banner',
+            '-loglevel', 'error',
+            '-ss', (string) $startSec,
+            '-i', $sourceFile,
+            '-t', (string) $duration,
+            '-threads', '0',
+            '-vf', "scale='min(1280,iw)':-2",
+            '-c:v', 'libx264',
+            '-preset', 'ultrafast',
+            '-crf', '24',
+            '-c:a', 'aac',
+            '-b:a', '128k',
+            '-movflags', '+faststart',
+            $outFullPath,
+        ];
 
-        // Полностью асинхронный запуск фонового процесса в Windows без ожидания
-        pclose(popen('start /B "" cmd /c "' . $batFile . '"', 'r'));
+        $descriptors = [
+            0 => ['pipe', 'r'],
+            1 => ['pipe', 'w'],
+            2 => ['pipe', 'w'],
+        ];
+
+        if (stripos(PHP_OS_FAMILY, 'Windows') !== false) {
+            $psQuote = static fn (string $value): string => "'" . str_replace("'", "''", $value) . "'";
+
+            // Start-Process принимает строку аргументов как есть, поэтому кавычки расставляем по правилам CommandLineToArgvW
+            $escapeWinArg = static function (string $arg): string {
+                $escaped = '';
+                $backslashes = 0;
+                foreach (str_split($arg) as $char) {
+                    if ($char === '\\') {
+                        $backslashes++;
+                        continue;
+                    }
+                    $escaped .= $char === '"'
+                        ? str_repeat('\\', $backslashes * 2 + 1) . '"'
+                        : str_repeat('\\', $backslashes) . $char;
+                    $backslashes = 0;
+                }
+                return '"' . $escaped . str_repeat('\\', $backslashes * 2) . '"';
+            };
+
+            $argLine = implode(' ', array_map($escapeWinArg, $ffmpegArgs));
+
+            // Внутренний скрипт ждёт FFmpeg и пишет код возврата в done-флаг
+            $innerScript = sprintf(
+                '$p = $null; try { $p = Start-Process -FilePath %s -ArgumentList %s -Wait -PassThru -RedirectStandardError %s } catch {};' .
+                ' $code = if ($p) { $p.ExitCode } else { -1 }; Set-Content -LiteralPath %s -Value $code',
+                $psQuote($ffmpegBin),
+                $psQuote($argLine),
+                $psQuote($logFile),
+                $psQuote($doneFlag)
+            );
+            $innerEncoded = base64_encode(mb_convert_encoding($innerScript, 'UTF-16LE', 'UTF-8'));
+
+            // Внешний скрипт завершается сразу, поэтому запрос не ждёт окончания кодирования
+            $outerScript = sprintf(
+                'Start-Process -FilePath %s -ArgumentList @(%s) -WindowStyle Hidden',
+                $psQuote('powershell.exe'),
+                implode(',', array_map($psQuote, [
+                    '-NoProfile',
+                    '-NonInteractive',
+                    '-ExecutionPolicy',
+                    'Bypass',
+                    '-EncodedCommand',
+                    $innerEncoded,
+                ]))
+            );
+
+            $process = @proc_open(
+                [
+                    'powershell.exe',
+                    '-NoProfile',
+                    '-NonInteractive',
+                    '-ExecutionPolicy',
+                    'Bypass',
+                    '-EncodedCommand',
+                    base64_encode(mb_convert_encoding($outerScript, 'UTF-16LE', 'UTF-8')),
+                ],
+                $descriptors,
+                $pipes
+            );
+            if (!is_resource($process)) {
+                @unlink($jobFile);
+                Response::error('Не удалось запустить фоновую нарезку видео', 500);
+                return;
+            }
+            fclose($pipes[0]);
+            fclose($pipes[1]);
+            fclose($pipes[2]);
+            proc_close($process);
+        } else {
+            $outLog = $logFile . '.out';
+            $process = @proc_open(
+                $ffmpegArgs,
+                [
+                    0 => ['pipe', 'r'],
+                    1 => ['file', $outLog, 'w'],
+                    2 => ['file', $logFile, 'w'],
+                ],
+                $pipes
+            );
+            if (!is_resource($process)) {
+                @unlink($jobFile);
+                Response::error('Не удалось запустить фоновую нарезку видео', 500);
+                return;
+            }
+            fclose($pipes[0]);
+            file_put_contents($doneFlag, (string) proc_close($process));
+            @unlink($outLog);
+        }
 
         Response::success([
             'status' => 'processing',
@@ -554,7 +663,8 @@ class MoviesController
         $outFull = $job['out_full'] ?? '';
         $outUrl = $job['out_url'] ?? '';
         $logFile = $job['log_file'] ?? '';
-        $batFile = $job['bat_file'] ?? '';
+        // bat_file остался только в задачах, созданных до перехода на запуск без cmd.exe
+        $batFile = (string) ($job['bat_file'] ?? '');
 
         $errText = file_exists($logFile) ? trim((string) file_get_contents($logFile)) : '';
 
@@ -562,7 +672,9 @@ class MoviesController
         @unlink($jobFile);
         @unlink($doneFlag);
         @unlink($logFile);
-        @unlink($batFile);
+        if ($batFile !== '') {
+            @unlink($batFile);
+        }
 
         if ($exitCode !== 0 || !file_exists($outFull) || filesize($outFull) === 0) {
             Response::success([

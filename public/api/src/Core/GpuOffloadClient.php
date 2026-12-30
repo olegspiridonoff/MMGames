@@ -12,35 +12,16 @@ class GpuOffloadClient
 
     public function __construct()
     {
+        // URL, токен и флаг берутся только из .env — переопределение из таблицы settings исключено
         $url = trim((string) (getenv('GPU_WORKER_URL') ?: ''));
         $token = trim((string) (getenv('GPU_WORKER_TOKEN') ?: ''));
         $enabledEnv = getenv('GPU_WORKER_ENABLED');
 
-        // Подтягиваем настройки из БД (если заданы в таблице settings)
-        try {
-            $db = Database::getInstance();
-            $dbEnabled = $db->fetchColumn("SELECT setting_value FROM settings WHERE setting_key = 'gpu_worker_enabled'");
-            $dbUrl = $db->fetchColumn("SELECT setting_value FROM settings WHERE setting_key = 'gpu_worker_url'");
-            $dbToken = $db->fetchColumn("SELECT setting_value FROM settings WHERE setting_key = 'gpu_worker_token'");
+        $this->enabled = ($enabledEnv === false || $enabledEnv === '')
+            ? ($url !== '')
+            : in_array(strtolower((string) $enabledEnv), ['1', 'true', 'yes', 'on'], true);
 
-            if ($dbUrl !== false && trim((string) $dbUrl) !== '') {
-                $url = trim((string) $dbUrl);
-            }
-            if ($dbToken !== false && trim((string) $dbToken) !== '') {
-                $token = trim((string) $dbToken);
-            }
-            if ($dbEnabled !== false && $dbEnabled !== null && $dbEnabled !== '') {
-                $this->enabled = in_array(strtolower((string) $dbEnabled), ['1', 'true', 'yes', 'on'], true);
-            } else {
-                $this->enabled = $enabledEnv !== false
-                    ? in_array(strtolower((string) $enabledEnv), ['1', 'true', 'yes', 'on'], true)
-                    : ($url !== '');
-            }
-        } catch (\Throwable) {
-            $this->enabled = ($url !== '');
-        }
-
-        $this->workerUrl = rtrim($url, '/');
+        $this->workerUrl = preg_match('#^https?://#i', $url) === 1 ? rtrim($url, '/') : '';
         $this->token = $token;
     }
 

@@ -1122,6 +1122,54 @@ class MusicTracksController
         }
     }
 
+    /** Ссылки на видео принимаются только с доменов VK. */
+    private const VK_URL_PATTERN = '~^https?://(?:(?:www|m|clips)\.)?(?:vk\.com|vkvideo\.ru|vk\.ru)(?::(?:80|443))?(?:[/?#]|$)~i';
+
+    /** Разрешённые символы спецификации сортировки yt-dlp (-S). */
+    private const YTDLP_SORT_PATTERN = '#^[A-Za-z0-9_:+,.\[\]()<> -]{1,80}$#';
+
+    /**
+     * Проверить и нормализовать ссылку на ролик VK (только http(s) и домены vk.com / vkvideo.ru / vk.ru).
+     */
+    private function normalizeVkUrl(string $rawUrl): ?string
+    {
+        $url = trim($rawUrl);
+        if ($url === '' || strlen($url) > 2000 || preg_match('/[\s\x00-\x1F]/', $url) === 1) {
+            return null;
+        }
+        if (preg_match(self::VK_URL_PATTERN, $url) !== 1) {
+            return null;
+        }
+
+        $parts = parse_url($url);
+        if (!is_array($parts) || empty($parts['host'])) {
+            return null;
+        }
+        if (isset($parts['user']) || isset($parts['pass'])) {
+            return null;
+        }
+        if (isset($parts['port']) && !in_array((int) $parts['port'], [80, 443], true)) {
+            return null;
+        }
+
+        return preg_match('#^(?:www\.|m\.|clips\.)?(?:vk\.com|vkvideo\.ru|vk\.ru)$#i', $parts['host']) === 1
+            ? $url
+            : null;
+    }
+
+    /**
+     * Спека сортировки yt-dlp: только allowlist-символы, иначе значение по умолчанию.
+     */
+    private function normalizeYtdlpSort(string $rawSort): string
+    {
+        $sort = trim($rawSort);
+        if ($sort === '' || str_starts_with($sort, '-')) {
+            return '+res:720';
+        }
+
+        return preg_match(self::YTDLP_SORT_PATTERN, $sort) === 1 ? $sort : '+res:720';
+    }
+
     /**
      * Извлечь исполнителя и название песни из ролика VK через yt-dlp --dump-single-json.
      *
@@ -1129,8 +1177,14 @@ class MusicTracksController
      */
     private function extractVkVideoMeta(string $vkUrl): array
     {
+        $safeUrl = $this->normalizeVkUrl($vkUrl);
+        if ($safeUrl === null) {
+            throw new \RuntimeException('Разрешены только ссылки на видео с vk.com, vkvideo.ru или vk.ru');
+        }
+
         $ytdlpBin = getenv('YTDLP_PATH') ?: 'yt-dlp';
-        $metaCmd = [$ytdlpBin, '--no-playlist', '--dump-single-json', '--no-warnings', $vkUrl];
+        // Разделитель '--' исключает трактовку ссылки как опции yt-dlp
+        $metaCmd = [$ytdlpBin, '--no-playlist', '--dump-single-json', '--no-warnings', '--', $safeUrl];
 
         $descriptors = [
             0 => ['pipe', 'r'],
@@ -1196,9 +1250,9 @@ class MusicTracksController
             return;
         }
 
-        $vkUrl = trim((string) $request->input('vk_url', ''));
-        if ($vkUrl === '' || !preg_match('#^https?://#i', $vkUrl)) {
-            Response::error('Укажите корректную ссылку на видео VK', 422);
+        $vkUrl = $this->normalizeVkUrl((string) $request->input('vk_url', ''));
+        if ($vkUrl === null) {
+            Response::error('Укажите корректную ссылку на видео VK (vk.com, vkvideo.ru или vk.ru)', 422);
             return;
         }
 
@@ -1223,14 +1277,13 @@ class MusicTracksController
             return;
         }
 
-        $vkUrl = trim((string) $request->input('vk_url', ''));
-        if ($vkUrl === '' || !preg_match('#^https?://#i', $vkUrl)) {
-            Response::error('Укажите корректную ссылку на видео VK', 422);
+        $vkUrl = $this->normalizeVkUrl((string) $request->input('vk_url', ''));
+        if ($vkUrl === null) {
+            Response::error('Укажите корректную ссылку на видео VK (vk.com, vkvideo.ru или vk.ru)', 422);
             return;
         }
 
-        $ytdlpSort = trim((string) $request->input('ytdlp_sort', '+res:720'));
-        $ytdlpOutput = trim((string) $request->input('ytdlp_output', '%(title)s.%(ext)s'));
+        $ytdlpSort = $this->normalizeYtdlpSort((string) $request->input('ytdlp_sort', '+res:720'));
         $themeIds = $request->input('theme_ids', []);
 
         $artist = trim((string) $request->input('artist', ''));
@@ -1294,7 +1347,6 @@ class MusicTracksController
             'step_label'    => "Создан трек «{$artist} — {$title}». Запуск скачивания...",
             'vk_url'        => $vkUrl,
             'ytdlp_sort'    => $ytdlpSort,
-            'ytdlp_output'  => $ytdlpOutput,
             'full_pipeline' => true,
         ], JSON_UNESCAPED_UNICODE));
 
@@ -1369,14 +1421,13 @@ class MusicTracksController
             return;
         }
 
-        $vkUrl = trim((string) $request->input('vk_url', ''));
-        if ($vkUrl === '' || !preg_match('#^https?://#i', $vkUrl)) {
-            Response::error('Укажите корректную ссылку на видео VK', 422);
+        $vkUrl = $this->normalizeVkUrl((string) $request->input('vk_url', ''));
+        if ($vkUrl === null) {
+            Response::error('Укажите корректную ссылку на видео VK (vk.com, vkvideo.ru или vk.ru)', 422);
             return;
         }
 
-        $ytdlpSort = trim((string) $request->input('ytdlp_sort', '+res:720'));
-        $ytdlpOutput = trim((string) $request->input('ytdlp_output', '%(title)s.%(ext)s'));
+        $ytdlpSort = $this->normalizeYtdlpSort((string) $request->input('ytdlp_sort', '+res:720'));
         $fullPipeline = (bool) $request->input('full_pipeline', true);
 
         $uploadBase = rtrim((string) getenv('UPLOAD_PATH'), '\\/');
@@ -1393,7 +1444,6 @@ class MusicTracksController
             'step_label'    => 'Запуск задачи импорта из VK...',
             'vk_url'        => $vkUrl,
             'ytdlp_sort'    => $ytdlpSort,
-            'ytdlp_output'  => $ytdlpOutput,
             'full_pipeline' => $fullPipeline,
         ], JSON_UNESCAPED_UNICODE));
 

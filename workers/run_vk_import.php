@@ -65,6 +65,36 @@ $writeJob = static function (array $payload) use ($jobFile): void {
     @file_put_contents($jobFile, json_encode($payload, JSON_UNESCAPED_UNICODE));
 };
 
+// Разрешены только ссылки на видео с доменов VK (дублирует проверку контроллера)
+$isValidVkUrl = static function (string $rawUrl): bool {
+    $url = trim($rawUrl);
+    if ($url === '' || strlen($url) > 2000 || preg_match('/[\s\x00-\x1F]/', $url) === 1) {
+        return false;
+    }
+    if (preg_match('~^https?://(?:(?:www|m|clips)\.)?(?:vk\.com|vkvideo\.ru|vk\.ru)(?::(?:80|443))?(?:[/?#]|$)~i', $url) !== 1) {
+        return false;
+    }
+
+    $parts = parse_url($url);
+    if (!is_array($parts) || empty($parts['host']) || isset($parts['user']) || isset($parts['pass'])) {
+        return false;
+    }
+    if (isset($parts['port']) && !in_array((int) $parts['port'], [80, 443], true)) {
+        return false;
+    }
+
+    return preg_match('#^(?:www\.|m\.|clips\.)?(?:vk\.com|vkvideo\.ru|vk\.ru)$#i', (string) $parts['host']) === 1;
+};
+
+$normalizeSort = static function (string $rawSort): string {
+    $sort = trim($rawSort);
+    if ($sort === '' || str_starts_with($sort, '-')) {
+        return '+res:720';
+    }
+
+    return preg_match('#^[A-Za-z0-9_:+,.\[\]()<> -]{1,80}$#', $sort) === 1 ? $sort : '+res:720';
+};
+
 $sanitizeFilename = static function (string $name): string {
     $name = preg_replace('/[\\\\\\/:*?"<>|\\x00-\\x1F]/u', '_', $name) ?? 'vk_video';
     $name = trim($name, " ._\t\n\r");
@@ -73,12 +103,14 @@ $sanitizeFilename = static function (string $name): string {
 
 try {
     $vkUrl = trim((string) ($jobData['vk_url'] ?? ''));
-    $sortArg = trim((string) ($jobData['ytdlp_sort'] ?? '+res:720'));
-    $outTemplate = trim((string) ($jobData['ytdlp_output'] ?? '%(title)s.%(ext)s'));
+    $sortArg = $normalizeSort((string) ($jobData['ytdlp_sort'] ?? '+res:720'));
     $runFullPipeline = (bool) ($jobData['full_pipeline'] ?? true);
 
     if ($vkUrl === '') {
         throw new \RuntimeException('Не передана ссылка на видео VK');
+    }
+    if (!$isValidVkUrl($vkUrl)) {
+        throw new \RuntimeException('Ссылка на видео VK не прошла проверку: разрешены только vk.com, vkvideo.ru и vk.ru');
     }
 
     $db = \App\Core\Database::getInstance();
@@ -90,7 +122,7 @@ try {
 
     // 1. Скачивание видео через yt-dlp во временную подпапку задачи
     $writeJob(['status' => 'processing', 'step' => 'downloading', 'step_label' => '1/5 Скачивание видео из VK (yt-dlp)...']);
-    $log("Start VK import track={$trackId}, url={$vkUrl}, sort={$sortArg}, out={$outTemplate}");
+    $log("Start VK import track={$trackId}, url={$vkUrl}, sort={$sortArg}");
 
     $tempWorkDir = $videoDir . DIRECTORY_SEPARATOR . 'tmp_vk_' . $jobId;
     if (!is_dir($tempWorkDir)) {
@@ -99,7 +131,8 @@ try {
 
     $ytdlpBin = getenv('YTDLP_PATH') ?: 'yt-dlp';
     $ffmpegBin = getenv('FFMPEG_PATH') ?: 'ffmpeg';
-    $safeOutTpl = $outTemplate !== '' ? $outTemplate : '%(title)s.%(ext)s';
+    // Шаблон вывода всегда фиксированный и лежит внутри временной папки задачи
+    $outPathTemplate = $tempWorkDir . DIRECTORY_SEPARATOR . 'source.%(ext)s';
 
     $cmd = [
         $ytdlpBin,
@@ -109,12 +142,14 @@ try {
         '--ffmpeg-location', $ffmpegBin,
         '--write-info-json',
         '-P', $tempWorkDir,
-        '-o', $safeOutTpl,
+        '-o', $outPathTemplate,
     ];
     if ($sortArg !== '') {
         $cmd[] = '-S';
         $cmd[] = $sortArg;
     }
+    // Разделитель '--' исключает трактовку ссылки как опции yt-dlp
+    $cmd[] = '--';
     $cmd[] = $vkUrl;
 
     $stdoutLog = $tempWorkDir . DIRECTORY_SEPARATOR . 'ytdlp_out.log';
@@ -132,7 +167,10 @@ try {
     fclose($pipes[0]);
     $exitCode = proc_close($proc);
 
-    $downloadedFiles = glob($tempWorkDir . DIRECTORY_SEPARATOR . '*.{mp4,webm,mkv,mov}', GLOB_BRACE) ?: [];
+    $primaryVideo = $tempWorkDir . DIRECTORY_SEPARATOR . 'source.mp4';
+    $downloadedFiles = is_file($primaryVideo)
+        ? [$primaryVideo]
+        : (glob($tempWorkDir . DIRECTORY_SEPARATOR . '*.{mp4,webm,mkv,mov}', GLOB_BRACE) ?: []);
     if ($exitCode !== 0 || empty($downloadedFiles)) {
         $errText = file_exists($stderrLog) ? trim((string) file_get_contents($stderrLog)) : '';
         throw new \RuntimeException('Ошибка yt-dlp: ' . ($errText !== '' ? mb_substr($errText, -500) : "код {$exitCode}"));
