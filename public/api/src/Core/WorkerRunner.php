@@ -15,6 +15,7 @@
 declare(strict_types=1);
 
 namespace App\Core;
+require_once __DIR__ . '/GpuOffloadClient.php';
 
 class WorkerRunner
 {
@@ -171,6 +172,19 @@ class WorkerRunner
         string $minusBitrate = '192k',
         string $vocalsBitrate = '128k'
     ): array {
+        $gpuClient = new GpuOffloadClient();
+        $gpuResult = $gpuClient->separateAndMidi(
+            $inputMp3Path,
+            $musicDir,
+            $midiOutPath,
+            $prefix,
+            $minusBitrate,
+            $vocalsBitrate
+        );
+        if ($gpuResult !== null) {
+            return $gpuResult;
+        }
+
         $script = $this->workersPath . DIRECTORY_SEPARATOR . 'separate_and_midi.py';
         if (!file_exists($script)) {
             throw new \RuntimeException("Worker script not found: {$script}");
@@ -246,6 +260,19 @@ class WorkerRunner
         string $language = 'auto',
         array $options = []
     ): array {
+        $gpuClient = new GpuOffloadClient();
+        $gpuResult = $gpuClient->alignLyrics(
+            $vocalsPath,
+            $outputLrcPath,
+            $lyricsText,
+            $modelSize,
+            $language,
+            $options
+        );
+        if ($gpuResult !== null) {
+            return $gpuResult;
+        }
+
         $script = $this->workersPath . DIRECTORY_SEPARATOR . 'align_lyrics.py';
         if (!file_exists($script)) {
             throw new \RuntimeException("Worker script not found: {$script}");

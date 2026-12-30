@@ -104,7 +104,7 @@ try {
     $cmd = [
         $ytdlpBin,
         '--no-playlist',
-        '--restrict-filenames',
+        '--windows-filenames',
         '--merge-output-format', 'mp4',
         '--ffmpeg-location', $ffmpegBin,
         '--write-info-json',

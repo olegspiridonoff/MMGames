@@ -386,7 +386,9 @@ def main() -> None:
                         item['time_sec'] = round(max(0.0, item['time_sec'] + delta), 2)
 
         with contextlib.redirect_stdout(sys.stderr):
-            model = stable_whisper.load_model(args.model, device='cpu', download_root=download_root)
+            device = 'cuda' if torch.cuda.is_available() else 'cpu'
+            model = stable_whisper.load_model(args.model, device=device, download_root=download_root)
+
 
             if parsed_lines and timed_count >= 2:
                 lang = detect_language('\n'.join(x['text'] for x in parsed_lines), args.language)

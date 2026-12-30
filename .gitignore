@@ -35,3 +35,5 @@ Thumbs.db
 *.bak
 .next/
 build/
+.vs/
+tree.txt
