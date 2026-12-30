@@ -31,7 +31,6 @@ export default function VoiceMicMobilePage() {
   // Состояние микрофона и WebRTC
   const [micActive, setMicActive] = useState(false);
   const [connState, setConnState] = useState<'idle' | 'connecting' | 'connected' | 'error'>('idle');
-  const [volumeLevel, setVolumeLevel] = useState(0);
   const [currentPlaySec, setCurrentPlaySec] = useState(0);
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
@@ -41,9 +40,18 @@ export default function VoiceMicMobilePage() {
   const connectionIdRef = useRef<string>('');
   const answerAppliedRef = useRef<boolean>(false);
   const appliedHostCandidatesRef = useRef<number>(0);
+  const volumeFillRef = useRef<HTMLDivElement | null>(null);
+  const volumeTextRef = useRef<HTMLSpanElement | null>(null);
   const [wakeLockActive, setWakeLockActive] = useState(false);
   const teleprompterRef = useRef<HTMLElement | null>(null);
   const lineRefs = useRef<(HTMLParagraphElement | null)[]>([]);
+
+  /** Пишёт уровень сигнала прямо в DOM, чтобы 60 fps метр не ре-рендерил суфлёр. */
+  const setVolumeMeter = (level: number) => {
+    const value = Math.max(0, Math.min(100, level));
+    if (volumeFillRef.current) volumeFillRef.current.style.width = `${value}%`;
+    if (volumeTextRef.current) volumeTextRef.current.textContent = `${value}%`;
+  };
 
 
   const wakeLockRef = useRef<{ released?: boolean; release: () => Promise<void>; addEventListener: (type: string, cb: () => void) => void } | null>(null);
@@ -75,26 +83,38 @@ export default function VoiceMicMobilePage() {
   }, []);
 
 
-  const fetchGameData = useCallback(async () => {
+  const fetchGameData = useCallback(async (signal?: AbortSignal) => {
     if (!sessionKey) return;
     try {
-      const res = await fetch(`/api/v1/game/voice/${encodeURIComponent(sessionKey)}`);
+      const res = await fetch(`/api/v1/game/voice/${encodeURIComponent(sessionKey)}`, { signal });
       const json = await res.json();
+      if (signal?.aborted) return;
       if (!res.ok || !json.success) {
         throw new Error(json.error || 'Игровая сессия не найдена');
       }
       setData(json.data);
     } catch (e: unknown) {
+      if (signal?.aborted || (e instanceof DOMException && e.name === 'AbortError')) return;
       setError(e instanceof Error ? e.message : 'Ошибка подключения');
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   }, [sessionKey]);
 
   useEffect(() => {
-    fetchGameData();
-    const timer = window.setInterval(fetchGameData, 1500);
-    return () => window.clearInterval(timer);
+    const controller = new AbortController();
+    let cancelled = false;
+    const poll = () => {
+      if (cancelled) return;
+      void fetchGameData(controller.signal);
+    };
+    poll();
+    const timer = window.setInterval(poll, 1500);
+    return () => {
+      cancelled = true;
+      controller.abort();
+      window.clearInterval(timer);
+    };
   }, [fetchGameData]);
 
   // Синхронизация таймера песни для подсветки строк суфлёра
@@ -104,13 +124,19 @@ export default function VoiceMicMobilePage() {
       setCurrentPlaySec(st?.playback_position_sec || 0);
       return;
     }
+    const startedAt = st.playback_started_at;
+    const basePos = st.playback_position_sec || 0;
     const tick = window.setInterval(() => {
-      const elapsed = (Date.now() - (st.playback_started_at || Date.now())) / 1000;
-      setCurrentPlaySec(Math.max(0, (st.playback_position_sec || 0) + elapsed));
+      setCurrentPlaySec(Math.max(0, basePos + (Date.now() - startedAt) / 1000));
     }, 80);
 
     return () => window.clearInterval(tick);
-  }, [data?.game_session.state]);
+    // Примитивные зависимости: поллинг каждые 1.5 с не пересоздаёт таймер и не дёргает суфлёр
+  }, [
+    data?.game_session.state?.is_playing,
+    data?.game_session.state?.playback_started_at,
+    data?.game_session.state?.playback_position_sec,
+  ]);
 
 
   const sendSignal = useCallback(
@@ -171,7 +197,7 @@ export default function VoiceMicMobilePage() {
     }
     setMicActive(false);
     setConnState('idle');
-    setVolumeLevel(0);
+    setVolumeMeter(0);
     if (connectionIdRef.current) {
       await sendSignal({ action: 'status', mic_status: 'disconnected' }).catch(() => {});
     }
@@ -191,11 +217,17 @@ export default function VoiceMicMobilePage() {
     document.addEventListener('visibilitychange', onVisible);
     return () => {
       document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [micActive, wakeLockActive, enableScreenStayAwake]);
+
+  // Отпускаем блокировку экрана только при размонтировании страницы
+  useEffect(() => {
+    return () => {
       if (wakeLockRef.current && !wakeLockRef.current.released) {
         wakeLockRef.current.release().catch(() => {});
       }
     };
-  }, [micActive, wakeLockActive, enableScreenStayAwake]);
+  }, []);
 
 
   const startMic = async () => {
@@ -240,7 +272,7 @@ export default function VoiceMicMobilePage() {
           sum += val * val;
         }
         const rms = Math.sqrt(sum / buffer.length);
-        setVolumeLevel(Math.min(100, Math.round(rms * 320)));
+        setVolumeMeter(Math.round(rms * 320));
         rafRef.current = requestAnimationFrame(updateMeter);
       };
       updateMeter();
@@ -449,12 +481,13 @@ export default function VoiceMicMobilePage() {
         <div className="space-y-1">
           <div className="flex justify-between text-[11px] text-gray-400">
             <span>Уровень сигнала</span>
-            <span>{volumeLevel}%</span>
+            <span ref={volumeTextRef}>0%</span>
           </div>
           <div className="h-2.5 bg-slate-800 rounded-full overflow-hidden">
             <div
+              ref={volumeFillRef}
               className="h-full bg-gradient-to-r from-emerald-400 via-amber-400 to-rose-500 transition-all duration-75"
-              style={{ width: `${volumeLevel}%` }}
+              style={{ width: '0%' }}
             />
           </div>
         </div>

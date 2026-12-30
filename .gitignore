@@ -37,3 +37,6 @@ Thumbs.db
 build/
 .vs/
 tree.txt
+
+# Локальный скрипт деплоя
+deploy.ps1

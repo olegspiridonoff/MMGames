@@ -30,6 +30,18 @@ interface RoundQuestion {
   answerOptions?: Array<{ label: string; text: string; is_correct: boolean }> | null;
 }
 
+/** answer_options приходит либо массивом, либо JSON-строкой; битый JSON не должен ронять загрузку. */
+function parseAnswerOptions(raw: unknown): RoundQuestion['answerOptions'] {
+  if (Array.isArray(raw)) return raw as RoundQuestion['answerOptions'];
+  if (typeof raw !== 'string' || raw.trim() === '') return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as RoundQuestion['answerOptions']) : null;
+  } catch {
+    return null;
+  }
+}
+
 interface QuizRound {
   id: number;
   roundNumber: number;
@@ -76,6 +88,8 @@ export default function QuizGameScreen() {
   const [timer, setTimer] = useState(30);
   const [timerRunning, setTimerRunning] = useState(false);
   const [timeUpOverlay, setTimeUpOverlay] = useState(false);
+  // Отсчёт считается от Date.now(), а не decrement'ом — интервал не пересоздаётся и не дрейфует
+  const timerAnchorRef = useRef<{ startedAt: number; remaining: number }>({ startedAt: 0, remaining: 30 });
 
   const [revealedIds, setRevealedIds] = useState<Record<number, boolean>>({});
   const [playingReviewQId, setPlayingReviewQId] = useState<number | null>(null);
@@ -114,11 +128,7 @@ export default function QuizGameScreen() {
             questionText: q.question_text || '',
             answerText: q.answer_text || '',
             answerType: q.answer_type || 'text',
-            answerOptions: Array.isArray(q.answer_options)
-              ? q.answer_options
-              : q.answer_options
-              ? JSON.parse(q.answer_options)
-              : null,
+            answerOptions: parseAnswerOptions(q.answer_options),
             hostComment: q.host_comment || null,
             artist: t.artist || '',
             title: t.title || '',
@@ -174,11 +184,7 @@ export default function QuizGameScreen() {
               questionText: q.question_text || '',
               answerText: q.answer_text || '',
               answerType: q.answer_type || 'text',
-              answerOptions: Array.isArray(q.answer_options)
-                ? q.answer_options
-                : q.answer_options
-                ? JSON.parse(q.answer_options)
-                : null,
+              answerOptions: parseAnswerOptions(q.answer_options),
               hostComment: q.host_comment || null,
               artist: '',
               director: m.director || '',
@@ -287,6 +293,7 @@ export default function QuizGameScreen() {
     setTimeUpOverlay(false);
 
     if (phase === 'question' && currentQ) {
+      timerAnchorRef.current = { startedAt: Date.now(), remaining: questionDuration };
       setTimer(questionDuration);
       setTimerRunning(true);
 
@@ -321,7 +328,9 @@ export default function QuizGameScreen() {
 
   useEffect(() => {
     if (!timerRunning) return;
-    if (timer <= 0) {
+    const anchor = timerAnchorRef.current;
+    if (anchor.remaining <= 0) {
+      setTimer(0);
       setTimerRunning(false);
       setTimeUpOverlay(true);
       stopAudio();
@@ -329,9 +338,22 @@ export default function QuizGameScreen() {
       setVideoPlaying(false);
       return;
     }
-    const id = setInterval(() => setTimer((t) => t - 1), 1000);
+    const id = setInterval(() => {
+      const remaining = Math.max(
+        0,
+        anchor.remaining - Math.floor((Date.now() - anchor.startedAt) / 1000)
+      );
+      setTimer(remaining);
+      if (remaining > 0) return;
+      clearInterval(id);
+      setTimerRunning(false);
+      setTimeUpOverlay(true);
+      stopAudio();
+      videoRef.current?.pause();
+      setVideoPlaying(false);
+    }, 1000);
     return () => clearInterval(id);
-  }, [timerRunning, timer]);
+  }, [timerRunning]);
 
   useEffect(() => {
     const bg = bgAudioRef.current;
@@ -661,7 +683,14 @@ export default function QuizGameScreen() {
                   {timer}с
                 </span>
                 <button
-                  onClick={() => setTimerRunning(!timerRunning)}
+                  onClick={() => {
+                    if (timerRunning) {
+                      setTimerRunning(false);
+                    } else {
+                      timerAnchorRef.current = { startedAt: Date.now(), remaining: timer };
+                      setTimerRunning(true);
+                    }
+                  }}
                   className="px-2.5 py-1 rounded bg-white/15 hover:bg-white/25 text-xs"
                 >
                   {timerRunning ? 'Пауза' : 'Пуск'}

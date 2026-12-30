@@ -40,7 +40,6 @@ export default function VoiceShowGameScreen() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentSec, setCurrentSec] = useState(0);
   const [micVolume, setMicVolume] = useState(1);
-  const [micLevel, setMicLevel] = useState(0);
   const [micConnected, setMicConnected] = useState(false);
   const [micLabel, setMicLabel] = useState('');
   const [monitorInSpeakers, setMonitorInSpeakers] = useState(true);
@@ -65,12 +64,14 @@ export default function VoiceShowGameScreen() {
   const recChunksRef = useRef<Float32Array[]>([]);
   const recSampleRateRef = useRef<number>(48000);
   const meterRafRef = useRef<number | null>(null);
+  const micMeterRef = useRef<HTMLDivElement | null>(null);
 
-  const fetchGameData = useCallback(async () => {
+  const fetchGameData = useCallback(async (signal?: AbortSignal) => {
     if (!sessionKey) return;
     try {
-      const res = await fetch(`/api/v1/game/voice/${encodeURIComponent(sessionKey)}`);
+      const res = await fetch(`/api/v1/game/voice/${encodeURIComponent(sessionKey)}`, { signal });
       const json = await res.json();
+      if (signal?.aborted) return;
       if (!res.ok || !json.success) {
         throw new Error(json.error || 'Игровая сессия не найдена');
       }
@@ -100,15 +101,26 @@ export default function VoiceShowGameScreen() {
       }
       setError(null);
     } catch (e: unknown) {
+      if (signal?.aborted || (e instanceof DOMException && e.name === 'AbortError')) return;
       setError(e instanceof Error ? e.message : 'Ошибка загрузки');
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   }, [sessionKey, loading]);
   useEffect(() => {
-    fetchGameData();
-    const timer = window.setInterval(fetchGameData, 1000);
-    return () => window.clearInterval(timer);
+    const controller = new AbortController();
+    let cancelled = false;
+    const poll = () => {
+      if (cancelled) return;
+      void fetchGameData(controller.signal);
+    };
+    poll();
+    const timer = window.setInterval(poll, 1000);
+    return () => {
+      cancelled = true;
+      controller.abort();
+      window.clearInterval(timer);
+    };
   }, [fetchGameData]);
 
   useEffect(() => {
@@ -124,16 +136,39 @@ export default function VoiceShowGameScreen() {
     return () => window.removeEventListener('pointerdown', unlockAudio);
   }, []);
 
+  const resetAudioGraph = useCallback(() => {
+    if (meterRafRef.current !== null) {
+      cancelAnimationFrame(meterRafRef.current);
+      meterRafRef.current = null;
+    }
+    if (liveAudioCtxRef.current) {
+      liveAudioCtxRef.current.close().catch(() => {});
+      liveAudioCtxRef.current = null;
+    }
+    liveGainNodeRef.current = null;
+    if (micMeterRef.current) micMeterRef.current.style.width = '0%';
+  }, []);
+
+  /** Единая разборка аудио-графа: метр, AudioContext, треки микрофона и PeerConnection. */
+  const cleanupAudioGraph = useCallback(() => {
+    resetAudioGraph();
+    localMicStreamRef.current?.getTracks().forEach((t) => t.stop());
+    localMicStreamRef.current = null;
+    activeVocalStreamRef.current?.getTracks().forEach((t) => t.stop());
+    activeVocalStreamRef.current = null;
+    if (liveMicAudioRef.current) liveMicAudioRef.current.srcObject = null;
+    if (pcRef.current) {
+      pcRef.current.close();
+      pcRef.current = null;
+    }
+    setMicConnected(false);
+  }, [resetAudioGraph]);
+
+  useEffect(() => () => cleanupAudioGraph(), [cleanupAudioGraph]);
+
   const attachVocalStreamToAudioGraph = useCallback(
     (stream: MediaStream, routeToSpeakers: boolean) => {
-      if (meterRafRef.current !== null) {
-        cancelAnimationFrame(meterRafRef.current);
-        meterRafRef.current = null;
-      }
-      if (liveAudioCtxRef.current) {
-        liveAudioCtxRef.current.close().catch(() => {});
-        liveAudioCtxRef.current = null;
-      }
+      resetAudioGraph();
 
       if (liveMicAudioRef.current) {
         liveMicAudioRef.current.srcObject = stream;
@@ -169,7 +204,8 @@ export default function VoiceShowGameScreen() {
           const v = (buf[i] - 128) / 128;
           sum += v * v;
         }
-        setMicLevel(Math.min(100, Math.round(Math.sqrt(sum / buf.length) * 320)));
+        const level = Math.min(100, Math.round(Math.sqrt(sum / buf.length) * 320));
+        if (micMeterRef.current) micMeterRef.current.style.width = `${level}%`;
         meterRafRef.current = requestAnimationFrame(tick);
       };
       tick();
@@ -188,19 +224,14 @@ export default function VoiceShowGameScreen() {
       processor.connect(silentRecGain);
       silentRecGain.connect(ctx.destination);
     },
-    []
+    [resetAudioGraph]
   );
   useEffect(() => {
     const signal = data?.game_session.state?.mic_signal;
     if (!signal || !signal.offer || !signal.connection_id) return;
 
     if (signal.mic_status === 'disconnected') {
-      if (pcRef.current) {
-        pcRef.current.close();
-        pcRef.current = null;
-      }
-      setMicConnected(false);
-      setMicLevel(0);
+      cleanupAudioGraph();
       return;
     }
 
@@ -296,7 +327,12 @@ export default function VoiceShowGameScreen() {
       }
       appliedMicCandidatesRef.current = micCandidates.length;
     }
-  }, [data?.game_session.state?.mic_signal, sessionKey, attachVocalStreamToAudioGraph]);
+  }, [
+    data?.game_session.state?.mic_signal,
+    sessionKey,
+    attachVocalStreamToAudioGraph,
+    cleanupAudioGraph,
+  ]);
   useEffect(() => {
     micVolumeRef.current = micVolume;
     monitorInSpeakersRef.current = monitorInSpeakers;
@@ -377,13 +413,18 @@ export default function VoiceShowGameScreen() {
       setUploadingWav(true);
       const formData = new FormData();
       formData.append('file', wavFile);
-      await fetch(
+      const res = await fetch(
         `/api/v1/game/voice/${encodeURIComponent(sessionKey)}/performances/${perfId}/upload-mic-audio`,
         { method: 'POST', body: formData }
       );
+      if (!res.ok) {
+        const detail = await res.text().catch(() => '');
+        throw new Error(detail || `Загрузка вокала не выполнена (HTTP ${res.status})`);
+      }
       await fetchGameData();
-    } catch {
+    } catch (e: unknown) {
       // Ошибка загрузки не роняет экран
+      console.warn('Не удалось загрузить запись вокала:', e instanceof Error ? e.message : e);
     } finally {
       setUploadingWav(false);
     }
@@ -664,8 +705,9 @@ export default function VoiceShowGameScreen() {
             </span>
             <div className="w-20 h-2 bg-slate-800 rounded-full overflow-hidden">
               <div
+                ref={micMeterRef}
                 className="h-full bg-emerald-400 transition-all duration-75"
-                style={{ width: `${micLevel}%` }}
+                style={{ width: '0%' }}
               />
             </div>
             <input

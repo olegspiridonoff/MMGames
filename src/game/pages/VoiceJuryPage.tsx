@@ -62,27 +62,39 @@ export default function VoiceJuryPage() {
   const [submitting, setSubmitting] = useState(false);
   const [submitNotice, setSubmitNotice] = useState<string | null>(null);
 
-  const fetchGameData = useCallback(async () => {
+  const fetchGameData = useCallback(async (signal?: AbortSignal) => {
     if (!sessionKey) return;
     try {
-      const res = await fetch(`/api/v1/game/voice/${encodeURIComponent(sessionKey)}`);
+      const res = await fetch(`/api/v1/game/voice/${encodeURIComponent(sessionKey)}`, { signal });
       const json = await res.json();
+      if (signal?.aborted) return;
       if (!res.ok || !json.success) {
         throw new Error(json.error || 'Сессия не найдена');
       }
       setData(json.data);
       setLoadError(null);
     } catch (e: unknown) {
+      if (signal?.aborted || (e instanceof DOMException && e.name === 'AbortError')) return;
       setLoadError(e instanceof Error ? e.message : 'Ошибка загрузки');
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
   }, [sessionKey]);
 
   useEffect(() => {
-    fetchGameData();
-    const timer = window.setInterval(fetchGameData, 2500);
-    return () => window.clearInterval(timer);
+    const controller = new AbortController();
+    let cancelled = false;
+    const poll = () => {
+      if (cancelled) return;
+      void fetchGameData(controller.signal);
+    };
+    poll();
+    const timer = window.setInterval(poll, 2500);
+    return () => {
+      cancelled = true;
+      controller.abort();
+      window.clearInterval(timer);
+    };
   }, [fetchGameData]);
 
   // Автопереключение на активного участника на сцене
