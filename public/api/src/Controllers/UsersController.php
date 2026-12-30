@@ -34,7 +34,7 @@ class UsersController
 
         $db = Database::getInstance();
         $users = $db->fetchAll(
-            'SELECT id, login, email, display_name, role, is_active, reset_token, reset_expires_at, created_at 
+            'SELECT id, login, email, display_name, role, is_active, created_at 
              FROM users ORDER BY id DESC'
         );
         Response::success($users);

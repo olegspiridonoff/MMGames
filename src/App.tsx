@@ -3,6 +3,7 @@
  */
 
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import type { ReactElement } from 'react';
 import AdminLayout from './admin/components/Layout/AdminLayout';
 import LoginPage from './admin/pages/LoginPage';
 import Dashboard from './admin/pages/Dashboard';
@@ -20,6 +21,7 @@ import VoiceMicMobilePage from './game/pages/VoiceMicMobilePage';
 import VoiceJuryPage from './game/pages/VoiceJuryPage';
 import LottoBuilderPage from './admin/pages/LottoBuilderPage';
 import LottoGameScreen from './game/pages/LottoGameScreen';
+import { useAuth } from './admin/hooks/useAuth';
 
 
 const MelodyGameScreen = () => <PlaceholderPage title="Угадай мелодию — Игровой экран" isGame />;
@@ -45,7 +47,7 @@ export default function App() {
           <Route path="melody" element={<PlaceholderPage title="Мелодия" />} />
           <Route path="jeopardy" element={<PlaceholderPage title="Своя игра" />} />
           <Route path="voice" element={<VoiceShowBuilderPage />} />
-          <Route path="users" element={<UsersPage />} />
+          <Route path="users" element={<AdminOnly><UsersPage /></AdminOnly>} />
           <Route path="settings" element={<PlaceholderPage title="Настройки" />} />
         </Route>
 
@@ -66,6 +68,28 @@ export default function App() {
       </Routes>
     </BrowserRouter>
   );
+}
+
+/** Доступ только для администратора — иначе ведущий уходит на главный дашборд. */
+function AdminOnly({ children }: { children: ReactElement }) {
+  const { isAdmin, isLoading } = useAuth();
+
+  if (isLoading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gray-100">
+        <div className="text-center">
+          <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600 mx-auto"></div>
+          <p className="mt-4 text-gray-600">Загрузка...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!isAdmin) {
+    return <Navigate to="/admin" replace />;
+  }
+
+  return children;
 }
 
 function PlaceholderPage({ title, isGame = false }: { title: string; isGame?: boolean }) {

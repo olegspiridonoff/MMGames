@@ -19,8 +19,12 @@ class VoiceShowController
     {
         $token = $request->bearerToken();
         $payload = $token ? AuthMiddleware::validateToken($token) : null;
+        $role = (string) ($payload['role'] ?? '');
+        if (!in_array($role, ['admin', 'host', 'jury'], true)) {
+            $role = '';
+        }
         return [
-            'role'    => $payload['role'] ?? 'admin',
+            'role'    => $role,
             'user_id' => (int) ($payload['user_id'] ?? 0),
         ];
     }

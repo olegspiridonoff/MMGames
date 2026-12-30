@@ -100,7 +100,7 @@ export function useAuth() {
     isLoading,
     user,
     role: user?.role ?? null,
-    isAdmin: user?.role !== 'host',
+    isAdmin: user?.role === 'admin',
     isHost: user?.role === 'host',
     login,
     logout,

@@ -10,12 +10,49 @@ namespace App\Controllers;
 use App\Core\Request;
 use App\Core\Response;
 use App\Core\Database;
+use App\Core\Middleware\AuthMiddleware;
 
 class SettingsController
 {
+    /** Слова в ключах настроек, которые нельзя отдавать не-администраторам. */
+    private const SECRET_KEY_WORDS = ['token', 'secret', 'password', 'gpu_worker'];
+
+    /** GET /api/v1/settings — публичный маршрут, поэтому роль проверяем по токену сами. */
+    private function isAdmin(Request $request): bool
+    {
+        $auth = $request->getAttribute('auth_user') ?? [];
+        if (($auth['role'] ?? '') === 'admin') {
+            return true;
+        }
+
+        $token = $request->bearerToken();
+        if ($token === null) {
+            return false;
+        }
+
+        try {
+            $payload = AuthMiddleware::validateToken($token);
+        } catch (\Throwable $e) {
+            return false;
+        }
+
+        return ($payload['role'] ?? '') === 'admin';
+    }
+
+    private function isSecretKey(string $key): bool
+    {
+        $key = strtolower($key);
+        foreach (self::SECRET_KEY_WORDS as $word) {
+            if (str_contains($key, $word)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
      * GET /api/v1/settings
-     * Получить все настройки.
+     * Получить настройки: администратору — все, остальным — только безопасные UI-ключи.
      */
     public function index(Request $request): void
     {
@@ -23,8 +60,14 @@ class SettingsController
 
         $settings = $db->fetchAll('SELECT setting_key, setting_value, setting_type FROM settings ORDER BY setting_key');
 
+        $isAdmin = $this->isAdmin($request);
+
         $result = [];
         foreach ($settings as $row) {
+            if (!$isAdmin && $this->isSecretKey((string) $row['setting_key'])) {
+                continue;
+            }
+
             $value = $row['setting_value'];
             $result[$row['setting_key']] = match ($row['setting_type']) {
                 'number'  => is_numeric($value) ? (str_contains($value, '.') ? (float) $value : (int) $value) : $value,
@@ -43,6 +86,12 @@ class SettingsController
      */
     public function update(Request $request): void
     {
+        $auth = $request->getAttribute('auth_user') ?? [];
+        if (($auth['role'] ?? '') !== 'admin') {
+            Response::error('Доступ разрешён только администратору', 403);
+            return;
+        }
+
         $db = Database::getInstance();
 
         $data = $request->input();

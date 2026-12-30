@@ -20,8 +20,12 @@ class MusicTracksController
 	private function getAuthContext(Request $request): array
     {
         $auth = $request->getAttribute('auth_user') ?? [];
+        $role = (string) ($auth['role'] ?? '');
+        if (!in_array($role, ['admin', 'host', 'jury'], true)) {
+            $role = '';
+        }
         return [
-            'role'    => $auth['role'] ?? 'admin',
+            'role'    => $role,
             'user_id' => (int) ($auth['user_id'] ?? 0),
         ];
     }

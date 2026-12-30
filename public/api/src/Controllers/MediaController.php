@@ -41,6 +41,12 @@ class MediaController
      */
     public function delete(Request $request, string $type, string $filename): void
     {
+        $auth = $request->getAttribute('auth_user') ?? [];
+        if (($auth['role'] ?? '') !== 'admin') {
+            Response::error('Доступ разрешён только администратору', 403);
+            return;
+        }
+
         // Валидация типа (защита от directory traversal)
         // Используем midi-full и midi-cuts вместо midi/full и midi/cuts,
         // чтобы роут /api/v1/media/{type}/{filename} корректно разбирал сегменты URL

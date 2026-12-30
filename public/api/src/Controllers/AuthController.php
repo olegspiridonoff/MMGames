@@ -47,6 +47,7 @@ class AuthController
                 return;
             }
             if ($loginInput === '') {
+                usleep(500000);
                 Response::error('Неверный пароль администратора', 401);
                 return;
             }
@@ -60,6 +61,7 @@ class AuthController
         );
 
         if (!$user || !password_verify($password, (string) $user['password_hash'])) {
+            usleep(500000);
             Response::error('Неверный логин/e-mail или пароль', 401);
             return;
         }
@@ -226,12 +228,19 @@ class AuthController
         $db = Database::getInstance();
 
         $session = $db->fetch(
-            'SELECT id, jury_pin FROM voice_sessions WHERE id = :id',
+            'SELECT id, status, jury_pin FROM voice_sessions WHERE id = :id',
             [':id' => $sessionId]
         );
 
         if (!$session) {
             Response::notFound('Voice session not found');
+            return;
+        }
+
+        // waiting/active — алиасы для enum('draft','ready','in_progress','finished')
+        $status = (string) ($session['status'] ?? '');
+        if (!in_array($status, ['ready', 'in_progress', 'waiting', 'active'], true)) {
+            Response::error('Жюри может войти только в активную сессию', 403);
             return;
         }
 
@@ -241,6 +250,7 @@ class AuthController
         }
 
         if (!hash_equals($session['jury_pin'], $pin)) {
+            usleep(500000);
             Response::error('Invalid PIN', 401);
             return;
         }
