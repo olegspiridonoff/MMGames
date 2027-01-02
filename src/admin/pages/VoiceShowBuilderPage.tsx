@@ -589,6 +589,9 @@ export default function VoiceShowBuilderPage() {
                                   {chosen.minus_path ? '🎶 Минус ' : ''}
                                   {chosen.midi_full_path ? '🎹 MIDI ' : ''}
                                   {chosen.subtitle_path ? '📜 Суфлёр' : ''}
+                                  {chosen.vk_video_url && !chosen.video_clip_path
+                                    ? '🎬 VK Видео (онлайн / скачивается)'
+                                    : ''}
                                 </div>
                               </>
                             ) : (
@@ -767,7 +770,11 @@ export default function VoiceShowBuilderPage() {
         isOpen={isTrackPickerOpen}
         tracks={tracks}
         selectedTrackId={newTrackId}
-        onSelect={(track) => setNewTrackId(track.id)}
+        onSelect={(track) => {
+          // Трек, созданный из VK Видео, ещё не в списке фонотеки — добавляем его на лету
+          setTracks((prev) => (prev.some((t) => t.id === track.id) ? prev : [...prev, track]));
+          setNewTrackId(track.id);
+        }}
         onClose={() => setIsTrackPickerOpen(false)}
       />
 

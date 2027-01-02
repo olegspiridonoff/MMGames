@@ -45,6 +45,8 @@ export interface VoicePerformanceTrack {
   minus_path: string | null;
   subtitle_path: string | null;
   video_clip_path: string | null;
+  /** Ссылка на ролик в VK Видео — воспроизводится онлайн-плеером, пока клип не скачан локально. */
+  vk_video_url?: string | null;
   midi_full_path: string | null;
 }
 

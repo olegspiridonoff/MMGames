@@ -851,7 +851,7 @@ class VoiceShowController
             $perf['ai_score_details'] = $perf['ai_score_details'] ? json_decode($perf['ai_score_details'], true) : null;
 
             $track = $db->fetch(
-                'SELECT id, title, artist, duration_seconds, full_track_path, minus_path, vocals_path, subtitle_path, video_clip_path, midi_full_path 
+                'SELECT id, title, artist, duration_seconds, full_track_path, minus_path, vocals_path, subtitle_path, video_clip_path, vk_video_url, midi_full_path 
                  FROM music_tracks WHERE id = :id',
                 [':id' => $perf['music_track_id']]
             );
@@ -885,7 +885,7 @@ class VoiceShowController
         $perf['total_score'] = (float) ($perf['total_score'] ?? 0);
         $perf['ai_score_details'] = $perf['ai_score_details'] ? json_decode($perf['ai_score_details'], true) : null;
         $perf['track'] = $db->fetch(
-            'SELECT id, title, artist, duration_seconds, full_track_path, minus_path, vocals_path, subtitle_path, video_clip_path, midi_full_path 
+            'SELECT id, title, artist, duration_seconds, full_track_path, minus_path, vocals_path, subtitle_path, video_clip_path, vk_video_url, midi_full_path 
              FROM music_tracks WHERE id = :id',
             [':id' => $perf['music_track_id']]
         ) ?: null;

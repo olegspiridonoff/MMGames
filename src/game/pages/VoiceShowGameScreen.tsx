@@ -16,6 +16,17 @@ import {
 } from '../../shared/types/voice';
 import { parseEnhancedLrc } from '../../shared/utils/lrcParser';
 import { getKaraokeCountdown } from '../../shared/utils/karaokeCountdown';
+import { buildVkEmbedUrl, parseVkVideoRef } from '../../shared/utils/vkVideo';
+
+/**
+ * Источник ролика для выступления фиксируется на момент старта/выбора: локальный клип
+ * или встроенный плеер VK. Докачанный в фоне клип не подменяет VK во время игры.
+ */
+interface LockedVideoSource {
+  perfId: number;
+  useLocalClip: boolean;
+  vkEmbedUrl: string | null;
+}
 
 interface PublicVoicePayload {
   game_session: {
@@ -49,6 +60,7 @@ export default function VoiceShowGameScreen() {
   const [backingVolume, setBackingVolume] = useState<number>(1);
   const [isBackingMuted, setIsBackingMuted] = useState<boolean>(false);
   const [isVideoFullscreen, setIsVideoFullscreen] = useState<boolean>(false);
+  const [lockedVideoSource, setLockedVideoSource] = useState<LockedVideoSource | null>(null);
 
   const backingAudioRef = useRef<HTMLAudioElement | null>(null);
   const backingVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -92,7 +104,7 @@ export default function VoiceShowGameScreen() {
         const initialPerf = perfs.find((p) => p.id === st.current_performance_id) || perfs[0];
         const defaultMode =
           st.backing_mode ||
-          (initialPerf?.track?.video_clip_path
+          (initialPerf?.track?.video_clip_path || initialPerf?.track?.vk_video_url
             ? 'video'
             : payload.voice_session.config?.backing_mode || 'minus');
         setBackingMode(defaultMode);
@@ -484,6 +496,40 @@ export default function VoiceShowGameScreen() {
       currentPerf?.track?.minus_path
   );
 
+  /** Фиксация действительна только для текущего выступления. */
+  const lockedSource =
+    currentPerf && lockedVideoSource && lockedVideoSource.perfId === currentPerf.id
+      ? lockedVideoSource
+      : null;
+  const useLocalClip = lockedSource
+    ? lockedSource.useLocalClip
+    : Boolean(currentPerf?.track?.video_clip_path);
+  const vkEmbedUrl = lockedSource?.vkEmbedUrl ?? null;
+  const usingVkEmbed = !useLocalClip && Boolean(vkEmbedUrl);
+
+  /** Фиксация источника на выборе/старте выступления; выход из фазы снимает фиксацию. */
+  useEffect(() => {
+    if (!currentPerf) {
+      setLockedVideoSource(null);
+      return;
+    }
+    if (phase !== 'performing' && phase !== 'ready_to_sing') {
+      setLockedVideoSource(null);
+      return;
+    }
+    if (lockedVideoSource?.perfId === currentPerf.id) return;
+
+    const vkRef = currentPerf.track?.vk_video_url
+      ? parseVkVideoRef(currentPerf.track.vk_video_url)
+      : null;
+
+    setLockedVideoSource({
+      perfId: currentPerf.id,
+      useLocalClip: Boolean(currentPerf.track?.video_clip_path),
+      vkEmbedUrl: vkRef ? buildVkEmbedUrl(vkRef, { autoplay: true }) : null,
+    });
+  }, [phase, currentPerf, lockedVideoSource]);
+
   const handleStartPerformance = async () => {
     if (!currentPerfId) return;
     setPhase('performing');
@@ -517,13 +563,14 @@ export default function VoiceShowGameScreen() {
 
   const handleSelectParticipant = async (perf: VoicePerformance) => {
     stopPlayback();
-    const nextMode: 'minus' | 'full' | 'video' = perf.track?.video_clip_path
-      ? 'video'
-      : perf.track?.minus_path
-        ? 'minus'
-        : perf.track?.full_track_path
-          ? 'full'
-          : backingMode;
+    const nextMode: 'minus' | 'full' | 'video' =
+      perf.track?.video_clip_path || perf.track?.vk_video_url
+        ? 'video'
+        : perf.track?.minus_path
+          ? 'minus'
+          : perf.track?.full_track_path
+            ? 'full'
+            : backingMode;
 
     setCurrentPerfId(perf.id);
     setBackingMode(nextMode);
@@ -540,15 +587,21 @@ export default function VoiceShowGameScreen() {
     await syncStateToServer(nextPhase, currentPerfId, false, currentSec, backingMode);
   };
   useEffect(() => {
-    if (!currentPerf?.track || isPlaying) return;
-    if (currentPerf.track.video_clip_path) {
+    if (!currentPerf?.track || isPlaying || usingVkEmbed) return;
+    if (currentPerf.track.video_clip_path || currentPerf.track.vk_video_url) {
       setBackingMode('video');
     } else if (currentPerf.track.minus_path) {
       setBackingMode('minus');
     } else if (currentPerf.track.full_track_path) {
       setBackingMode('full');
     }
-  }, [currentPerf?.id, currentPerf?.track?.video_clip_path, isPlaying]);
+  }, [
+    currentPerf?.id,
+    currentPerf?.track?.video_clip_path,
+    currentPerf?.track?.vk_video_url,
+    isPlaying,
+    usingVkEmbed,
+  ]);
 
   useEffect(() => {
     if (!isPlaying) return;
@@ -621,6 +674,10 @@ export default function VoiceShowGameScreen() {
 
   /** Пауза/продолжение фонограммы с синхронизацией позиции на суфлёр смартфона. */
   const handleTogglePlayPause = async () => {
+    // Встроенный плеер VK (cross-origin iframe) не управляется из backingVideoRef —
+    // пауза handled пользователем в самом плеере, позиция не читается.
+    if (usingVkEmbed) return;
+
     if (isPlaying) {
       backingVideoRef.current?.pause();
       backingAudioRef.current?.pause();
@@ -730,7 +787,7 @@ export default function VoiceShowGameScreen() {
     <div className="h-screen bg-gradient-to-br from-slate-950 via-purple-950 to-slate-900 text-white flex flex-col overflow-hidden select-none">
       <audio ref={liveMicAudioRef} autoPlay playsInline className="hidden" />
 
-      {((backingSrc && backingMode !== 'video') || isClipWithMinus) && (
+      {!usingVkEmbed && ((backingSrc && backingMode !== 'video') || isClipWithMinus) && (
         <audio
           ref={backingAudioRef}
           src={isClipWithMinus ? currentPerf?.track?.minus_path || '' : backingSrc || ''}
@@ -881,7 +938,7 @@ export default function VoiceShowGameScreen() {
               </span>
             </div>
 
-            {backingSrc && backingMode === 'video' && currentPerf.track?.video_clip_path ? (
+            {backingSrc && backingMode === 'video' && useLocalClip ? (
               <div
                 ref={videoContainerRef}
                 className={`group relative flex items-center justify-center min-h-0 ${
@@ -1030,6 +1087,41 @@ export default function VoiceShowGameScreen() {
                     )}
                   </div>
                 )}
+              </div>
+            ) : usingVkEmbed ? (
+              <div
+                ref={videoContainerRef}
+                className={`group relative flex flex-col items-center justify-center gap-3 min-h-0 ${
+                  isVideoFullscreen ? 'bg-black w-screen h-screen' : 'flex-1 w-full'
+                }`}
+              >
+                <iframe
+                  src={vkEmbedUrl ?? undefined}
+                  title={`VK Видео: ${currentPerf.track?.artist ?? ''} — ${currentPerf.track?.title ?? ''}`}
+                  allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
+                  allowFullScreen
+                  className={`w-full flex-1 min-h-[320px] bg-black${
+                    isVideoFullscreen
+                      ? ''
+                      : ' max-h-[72vh] rounded-3xl border border-white/15'
+                  }`}
+                />
+                <div className="flex flex-wrap items-center justify-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleToggleVideoFullscreen}
+                    className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-xs md:text-sm font-bold text-white transition"
+                  >
+                    {isVideoFullscreen ? '🗗 Свернуть' : '⛶ На весь экран'}
+                  </button>
+                  <span className="px-4 py-2 rounded-xl bg-amber-500/15 border border-amber-400/50 text-amber-200 text-sm font-semibold">
+                    Караоке-видео воспроизводится из VK Видео; после завершения выступления
+                    нажмите «Стоп и оценка»
+                  </span>
+                  <span className="px-3 py-1.5 rounded-lg bg-white/10 border border-white/15 text-white/70 text-xs font-semibold">
+                    ⏸ Пауза и громкость — в плеере VK Видео
+                  </span>
+                </div>
               </div>
             ) : (
 
@@ -1275,7 +1367,13 @@ export default function VoiceShowGameScreen() {
           <select
             value={backingMode}
             onChange={(e) => setBackingMode(e.target.value as 'minus' | 'full' | 'video')}
-            className="bg-slate-800 border border-white/15 rounded-lg px-2.5 py-1.5 text-xs text-white"
+            disabled={usingVkEmbed}
+            title={
+              usingVkEmbed
+                ? 'Во время воспроизведения из VK Видео источник фонограммы зафиксирован'
+                : undefined
+            }
+            className="bg-slate-800 border border-white/15 rounded-lg px-2.5 py-1.5 text-xs text-white disabled:opacity-50"
           >
             <option value="minus">Минусовка</option>
             <option value="full">Оригинал</option>

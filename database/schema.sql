@@ -120,6 +120,7 @@ CREATE TABLE IF NOT EXISTS `music_tracks` (
   `duration_seconds` int unsigned DEFAULT NULL,
   `full_track_path` varchar(1000) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `video_clip_path` varchar(1000) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
+  `vk_video_url` varchar(2048) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `midi_full_path` varchar(1000) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `minus_path` varchar(1000) COLLATE utf8mb4_unicode_ci DEFAULT NULL,
   `vocals_path` varchar(1000) COLLATE utf8mb4_unicode_ci DEFAULT NULL,

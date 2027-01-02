@@ -86,13 +86,15 @@ class MusicTracksController
         }
 
         // Фильтр для «Шоу Голос»: заполнено хотя бы одно поле из блока 2.2
+        // (ссылка на ролик VK также считается готовностью — плеер работает онлайн до скачивания клипа)
         $voiceReady = $request->query('voice_ready');
         if ($voiceReady === '1') {
             $where[] = "(
                 (mt.minus_path IS NOT NULL AND mt.minus_path != '') OR
                 (mt.video_clip_path IS NOT NULL AND mt.video_clip_path != '') OR
                 (mt.midi_full_path IS NOT NULL AND mt.midi_full_path != '') OR
-                (mt.subtitle_path IS NOT NULL AND mt.subtitle_path != '')
+                (mt.subtitle_path IS NOT NULL AND mt.subtitle_path != '') OR
+                (mt.vk_video_url IS NOT NULL AND mt.vk_video_url != '')
             )";
         }
 
@@ -1516,8 +1518,8 @@ class MusicTracksController
     public function previewVk(Request $request): void
     {
         $auth = $this->getAuthContext($request);
-        if ($auth['role'] !== 'admin') {
-            Response::error('Импорт видео из VK доступен только администратору', 403);
+        if (!in_array($auth['role'], ['admin', 'host'], true)) {
+            Response::error('Импорт видео из VK доступен администратору и ведущему', 403);
             return;
         }
 
@@ -1543,8 +1545,8 @@ class MusicTracksController
     public function createFromVk(Request $request): void
     {
         $auth = $this->getAuthContext($request);
-        if ($auth['role'] !== 'admin') {
-            Response::error('Импорт видео из VK доступен только администратору', 403);
+        if (!in_array($auth['role'], ['admin', 'host'], true)) {
+            Response::error('Импорт видео из VK доступен администратору и ведущему', 403);
             return;
         }
 
@@ -1556,6 +1558,8 @@ class MusicTracksController
 
         $ytdlpSort = $this->normalizeYtdlpSort((string) $request->input('ytdlp_sort', '+res:720'));
         $themeIds = $request->input('theme_ids', []);
+        // «Шоу Голос» передаёт false: воркер только скачивает клип и MP3 (без Demucs/Whisper)
+        $fullPipeline = (bool) $request->input('full_pipeline', true);
 
         $artist = trim((string) $request->input('artist', ''));
         $title = trim((string) $request->input('title', ''));
@@ -1583,12 +1587,16 @@ class MusicTracksController
         }
 
         $db = Database::getInstance();
+        $isHost = $auth['role'] === 'host';
         $trackId = $db->insert(
-            'INSERT INTO music_tracks (created_by_user_id, is_public, title, artist) VALUES (:uid, 1, :title, :artist)',
+            'INSERT INTO music_tracks (created_by_user_id, is_public, title, artist, vk_video_url, has_voice_show)
+             VALUES (:uid, :is_public, :title, :artist, :vk_url, 1)',
             [
-                ':uid'    => $auth['user_id'] > 0 ? $auth['user_id'] : null,
-                ':title'  => mb_substr($title, 0, 255, 'UTF-8'),
-                ':artist' => mb_substr($artist, 0, 255, 'UTF-8'),
+                ':uid'       => $auth['user_id'] > 0 ? $auth['user_id'] : null,
+                ':is_public' => $isHost ? 0 : 1,
+                ':title'     => mb_substr($title, 0, 255, 'UTF-8'),
+                ':artist'    => mb_substr($artist, 0, 255, 'UTF-8'),
+                ':vk_url'    => mb_substr($vkUrl, 0, 2048, 'UTF-8'),
             ]
         );
 
@@ -1618,7 +1626,7 @@ class MusicTracksController
             'step_label'    => "Создан трек «{$artist} — {$title}». Запуск скачивания...",
             'vk_url'        => $vkUrl,
             'ytdlp_sort'    => $ytdlpSort,
-            'full_pipeline' => true,
+            'full_pipeline' => $fullPipeline,
         ], JSON_UNESCAPED_UNICODE));
 
         $phpBin = PHP_BINARY ?: 'php';
@@ -1665,7 +1673,10 @@ class MusicTracksController
             exec('"' . $phpBin . '" "' . $scriptPath . '" ' . $trackId . ' ' . $jobId . ' >>"' . $bootLog . '" 2>&1 &');
         }
 
+        $track = $db->fetch('SELECT * FROM music_tracks WHERE id = :id', [':id' => $trackId]);
+
         Response::success([
+            'track'    => $track,
             'track_id' => $trackId,
             'job_id'   => $jobId,
             'artist'   => $artist,
