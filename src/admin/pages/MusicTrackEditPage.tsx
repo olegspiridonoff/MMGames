@@ -29,6 +29,17 @@ interface QuizQuestion {
   auto_play_track?: number | boolean;
 }
 
+/** Кандидат релиза из iTunes / Last.fm. */
+interface MetaCandidate {
+  artist: string;
+  title: string;
+  album: string;
+  release_year: number | null;
+  genre?: string;
+  artwork_url?: string;
+  source: string;
+}
+
 export default function MusicTrackEditPage() {
   const { id } = useParams<{ id: string }>();
   const { isHost } = useAuth();
@@ -53,6 +64,8 @@ export default function MusicTrackEditPage() {
   const [vkFullPipeline, setVkFullPipeline] = useState(true);
   const [importingVk, setImportingVk] = useState(false);
   const [vkStatusText, setVkStatusText] = useState('');
+  const [lookingUpMeta, setLookingUpMeta] = useState(false);
+  const [metaCandidates, setMetaCandidates] = useState<MetaCandidate[]>([]);
   const audioPreviewRef = React.useRef<HTMLAudioElement | null>(null);
   const videoPreviewRef = React.useRef<HTMLVideoElement | null>(null);
 
@@ -220,6 +233,48 @@ export default function MusicTrackEditPage() {
     } finally {
       setSaving(false);
     }
+  };
+
+  /** Поиск альбома и года во внешних базах (iTunes + Last.fm). */
+  const handleLookupMetadata = async () => {
+    if (!artist.trim() && !title.trim()) {
+      alert('Сначала укажите исполнителя или название трека');
+      return;
+    }
+
+    setLookingUpMeta(true);
+    try {
+      const res = await api.post<{ items: typeof metaCandidates }>('/music-tracks/lookup-metadata', {
+        artist: artist.trim(),
+        title: title.trim(),
+      });
+      const items = res.data?.items ?? [];
+
+      if (items.length === 0) {
+        setMetaCandidates([]);
+        alert('По этому запросу релизы в iTunes / Last.fm не найдены');
+        return;
+      }
+
+      if (items.length === 1) {
+        if (items[0].album) setAlbum(items[0].album);
+        if (items[0].release_year) setReleaseYear(String(items[0].release_year));
+        setMetaCandidates([]);
+        return;
+      }
+
+      setMetaCandidates(items);
+    } catch (err: any) {
+      alert(err.message || 'Ошибка поиска метаданных');
+    } finally {
+      setLookingUpMeta(false);
+    }
+  };
+
+  const applyMetaCandidate = (candidate: MetaCandidate) => {
+    if (candidate.album) setAlbum(candidate.album);
+    if (candidate.release_year) setReleaseYear(String(candidate.release_year));
+    setMetaCandidates([]);
   };
 
   const handleUploadMp3 = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -578,6 +633,63 @@ export default function MusicTrackEditPage() {
           </div>
         </div>
 
+        {metaCandidates.length > 0 && (
+          <div className="bg-indigo-50 border border-indigo-200 rounded-xl p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-sm font-medium text-indigo-900">
+                Найдено релизов: {metaCandidates.length} — выберите вариант
+              </div>
+              <button
+                type="button"
+                onClick={() => setMetaCandidates([])}
+                className="text-xs text-indigo-700 hover:text-indigo-900"
+                aria-label="Закрыть список найденных релизов"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="space-y-1.5">
+              {metaCandidates.map((candidate, idx) => (
+                <button
+                  key={`${candidate.source}-${candidate.album}-${candidate.release_year ?? ''}-${idx}`}
+                  type="button"
+                  onClick={() => applyMetaCandidate(candidate)}
+                  className="w-full flex items-center gap-3 rounded-lg border border-indigo-200 bg-white p-2 text-left hover:bg-indigo-100"
+                >
+                  {candidate.artwork_url ? (
+                    <img
+                      src={candidate.artwork_url}
+                      alt=""
+                      className="w-10 h-10 shrink-0 rounded-md object-cover"
+                    />
+                  ) : (
+                    <div className="w-10 h-10 shrink-0 rounded-md bg-indigo-100" />
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs text-gray-600 truncate">
+                      {candidate.artist} — {candidate.title}
+                    </div>
+                    <div className="text-sm font-semibold text-gray-900 truncate">
+                      {candidate.album || 'Альбом не указан'}
+                    </div>
+                    <div className="mt-0.5 flex flex-wrap items-center gap-2">
+                      <span className="text-xs text-gray-700">
+                        Год: {candidate.release_year ?? '—'}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded border border-indigo-200 bg-indigo-100 text-[10px] font-medium text-indigo-700">
+                        {candidate.source}
+                      </span>
+                      {candidate.genre ? (
+                        <span className="text-xs text-gray-500 truncate">{candidate.genre}</span>
+                      ) : null}
+                    </div>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
         <div>
           <label className="label">Тематики</label>
           <div className="flex flex-wrap gap-2 mt-1">
@@ -602,9 +714,17 @@ export default function MusicTrackEditPage() {
         </div>
 
         {canEdit && (
-          <div className="pt-2">
+          <div className="flex flex-wrap items-center gap-3 pt-2">
             <button type="submit" disabled={saving} className="btn-primary">
               {saving ? 'Сохранение...' : 'Сохранить информацию'}
+            </button>
+            <button
+              type="button"
+              onClick={handleLookupMetadata}
+              disabled={lookingUpMeta}
+              className="px-3 py-1.5 rounded-lg border border-indigo-300 bg-indigo-50 text-sm font-medium text-indigo-700 hover:bg-indigo-100 disabled:opacity-60"
+            >
+              {lookingUpMeta ? 'Поиск...' : '✨ Автозаполнить альбом и год'}
             </button>
           </div>
         )}

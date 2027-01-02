@@ -46,10 +46,14 @@ export default function VoiceShowGameScreen() {
   const [monitorInSpeakers, setMonitorInSpeakers] = useState(true);
   const [isRecordingVocal, setIsRecordingVocal] = useState(false);
   const [uploadingWav, setUploadingWav] = useState(false);
+  const [backingVolume, setBackingVolume] = useState<number>(1);
+  const [isBackingMuted, setIsBackingMuted] = useState<boolean>(false);
+  const [isVideoFullscreen, setIsVideoFullscreen] = useState<boolean>(false);
 
   const backingAudioRef = useRef<HTMLAudioElement | null>(null);
   const backingVideoRef = useRef<HTMLVideoElement | null>(null);
   const liveMicAudioRef = useRef<HTMLAudioElement | null>(null);
+  const videoContainerRef = useRef<HTMLDivElement | null>(null);
 
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const handledOfferConnIdRef = useRef<string>('');
@@ -592,6 +596,56 @@ export default function VoiceShowGameScreen() {
     return () => window.cancelAnimationFrame(rafId);
   }, [isPlaying, backingMode, isClipWithMinus]);
 
+  /** Громкость фонограммы из кастомной панели: для клипа с минусом звук идёт через <audio>, иначе через <video>. */
+  useEffect(() => {
+    const effectiveVol = isBackingMuted ? 0 : backingVolume;
+    if (isClipWithMinus) {
+      if (backingVideoRef.current) backingVideoRef.current.muted = true;
+      if (backingAudioRef.current) {
+        backingAudioRef.current.muted = isBackingMuted;
+        backingAudioRef.current.volume = effectiveVol;
+      }
+    } else if (backingVideoRef.current) {
+      backingVideoRef.current.muted = isBackingMuted;
+      backingVideoRef.current.volume = effectiveVol;
+    }
+  }, [backingVolume, isBackingMuted, isClipWithMinus, backingMode, currentPerf?.id]);
+
+  useEffect(() => {
+    const onFullscreenChange = () => {
+      setIsVideoFullscreen(document.fullscreenElement === videoContainerRef.current);
+    };
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
+  }, []);
+
+  /** Пауза/продолжение фонограммы с синхронизацией позиции на суфлёр смартфона. */
+  const handleTogglePlayPause = async () => {
+    if (isPlaying) {
+      backingVideoRef.current?.pause();
+      backingAudioRef.current?.pause();
+      const pos =
+        backingVideoRef.current?.currentTime ??
+        backingAudioRef.current?.currentTime ??
+        currentSec;
+      setCurrentSec(pos);
+      setIsPlaying(false);
+      await syncStateToServer('performing', currentPerfId, false, pos, backingMode);
+    } else {
+      setIsPlaying(true);
+      await syncStateToServer('performing', currentPerfId, true, currentSec, backingMode);
+    }
+  };
+
+  /** Fullscreen для контейнера видео вместе с оверлеем субтитров и обратного отсчёта. */
+  const handleToggleVideoFullscreen = () => {
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+    } else if (videoContainerRef.current) {
+      videoContainerRef.current.requestFullscreen().catch(() => {});
+    }
+  };
+
   const backingSrc = useMemo(() => {
     const t = currentPerf?.track;
     if (!t) return null;
@@ -828,18 +882,67 @@ export default function VoiceShowGameScreen() {
             </div>
 
             {backingSrc && backingMode === 'video' && currentPerf.track?.video_clip_path ? (
-              <div className="relative flex-1 w-full flex items-center justify-center min-h-0">
+              <div
+                ref={videoContainerRef}
+                className={`group relative flex items-center justify-center min-h-0 ${
+                  isVideoFullscreen ? 'bg-black w-screen h-screen' : 'flex-1 w-full'
+                }`}
+              >
                 <video
                   ref={backingVideoRef}
                   src={backingSrc}
                   muted={isClipWithMinus}
                   autoPlay
                   playsInline
-                  controls={!isClipWithMinus}
-                  className="w-full h-full max-h-[72vh] object-contain rounded-3xl shadow-2xl border border-white/15 bg-black"
+                  onClick={handleTogglePlayPause}
+                  className={`w-full h-full object-contain bg-black cursor-pointer${
+                    isVideoFullscreen
+                      ? ' max-h-screen'
+                      : ' max-h-[72vh] rounded-3xl shadow-2xl border border-white/15'
+                  }`}
                   onTimeUpdate={(e) => setCurrentSec(e.currentTarget.currentTime)}
                   onEnded={handleFinishPerformance}
                 />
+
+                {/* Кастомная панель управления: работает и для клипов с отдельной минусовкой, и в Fullscreen */}
+                <div className="absolute top-3 right-3 z-20 bg-black/70 backdrop-blur-md border border-white/15 rounded-xl px-3 py-1.5 flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={handleTogglePlayPause}
+                    className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-xs md:text-sm font-bold text-white transition"
+                  >
+                    {isPlaying ? '⏸ Пауза' : '▶ Играть'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsBackingMuted((m) => !m)}
+                    className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-sm transition"
+                    title={isBackingMuted ? 'Включить звук фонограммы' : 'Выключить звук фонограммы'}
+                  >
+                    {isBackingMuted || backingVolume === 0 ? '🔇' : '🔊'}
+                  </button>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={isBackingMuted ? 0 : backingVolume}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      setBackingVolume(v);
+                      if (v > 0) setIsBackingMuted(false);
+                    }}
+                    className="w-20 accent-amber-400"
+                    aria-label="Громкость фонограммы"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleToggleVideoFullscreen}
+                    className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-xs md:text-sm font-bold text-white transition"
+                  >
+                    {isVideoFullscreen ? '🗗 Свернуть' : '⛶ На весь экран'}
+                  </button>
+                </div>
 
                 {lyricsLines.length > 0 && (
                   <div className="absolute bottom-5 inset-x-4 md:inset-x-10 bg-black/75 backdrop-blur-md border border-white/15 rounded-2xl px-6 py-4 text-center shadow-2xl pointer-events-none">

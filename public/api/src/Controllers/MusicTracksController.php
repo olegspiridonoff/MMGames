@@ -1126,6 +1126,273 @@ class MusicTracksController
         }
     }
 
+    /**
+     * POST /api/v1/music-tracks/lookup-metadata
+     * Поиск альбома и года выпуска по исполнителю/названию: iTunes Search API
+     * (без ключа) + Last.fm, если LASTFM_API_KEY задан. Внешние API недоступны —
+     * возвращаем пустой список, не падая.
+     */
+    public function lookupMetadata(Request $request): void
+    {
+        $artist = trim((string) $request->input('artist', ''));
+        $title = trim((string) $request->input('title', ''));
+
+        if ($artist === '' && $title === '') {
+            Response::error('Укажите исполнителя или название трека', 422);
+            return;
+        }
+
+        $candidates = $this->searchItunesMetadata($artist, $title);
+
+        if (count(array_filter($candidates, static fn (array $item): bool => $item['release_year'] !== null)) < 3) {
+            foreach ($this->searchLastFmMetadata($artist, $title) as $item) {
+                $candidates[] = $item;
+            }
+        }
+
+        $unique = [];
+        foreach ($candidates as $item) {
+            $key = mb_strtolower($item['album'] . '|' . ($item['release_year'] ?? ''));
+            if (!isset($unique[$key])) {
+                $unique[$key] = $item;
+            }
+        }
+
+        $items = array_values($unique);
+        usort($items, static function (array $a, array $b): int {
+            $scoreA = ($a['album'] !== '' ? 2 : 0) + ($a['release_year'] !== null ? 1 : 0);
+            $scoreB = ($b['album'] !== '' ? 2 : 0) + ($b['release_year'] !== null ? 1 : 0);
+
+            return $scoreB <=> $scoreA;
+        });
+
+        Response::success(['items' => array_slice($items, 0, 8)]);
+    }
+
+    /** Коды ошибок curl, связанные с проверкой TLS-сертификата (числовые — константы CURLE_* есть не во всех сборках PHP). */
+    private const SSL_ERROR_CODES = [
+        35, // CURLE_SSL_CONNECT_ERROR
+        58, // CURLE_SSL_CERTPROBLEM
+        59, // CURLE_SSL_CIPHER
+        60, // CURLE_PEER_FAILED_VERIFICATION
+        77, // CURLE_SSL_CACERT_BADFILE
+    ];
+
+    /**
+     * GET-запрос внешнего API (User-Agent MMGames/1.0, таймаут 6 сек).
+     * null при сетевой ошибке, не-JSON или пустом ответе — внешний API недоступен без падения.
+     */
+    private function httpGetJson(string $url): ?array
+    {
+        $body = null;
+
+        try {
+            if (function_exists('curl_init')) {
+                $errno = 0;
+                $body = $this->curlGet($url, true, $errno);
+                if ($body === null && in_array($errno, self::SSL_ERROR_CODES, true)) {
+                    $body = $this->curlGet($url, false);
+                }
+            } else {
+                $body = file_get_contents($url, false, stream_context_create([
+                    'http' => [
+                        'timeout' => 6,
+                        'header' => "User-Agent: MMGames/1.0\r\n",
+                    ],
+                    'ssl' => [
+                        'verify_peer' => false,
+                        'verify_peer_name' => false,
+                    ],
+                ]));
+            }
+        } catch (\Throwable $e) {
+            return null;
+        }
+
+        if (!is_string($body) || $body === '') {
+            return null;
+        }
+
+        $decoded = json_decode($body, true);
+
+        return is_array($decoded) ? $decoded : null;
+    }
+
+    /**
+     * curl-запрос с таймаутом 6 сек. null при ошибке; $errno — код ошибки curl.
+     * TLS-проверка включена; при ошибках сертификата (Windows PHP без curl.cainfo)
+     * вызывающий делает повтор с $verifyTls = false.
+     */
+    private function curlGet(string $url, bool $verifyTls, ?int &$errno = null): ?string
+    {
+        $ch = curl_init($url);
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_FOLLOWLOCATION => true,
+            CURLOPT_TIMEOUT => 6,
+            CURLOPT_CONNECTTIMEOUT => 6,
+            CURLOPT_HTTPHEADER => ['User-Agent: MMGames/1.0', 'Accept: application/json'],
+            CURLOPT_SSL_VERIFYPEER => $verifyTls,
+            CURLOPT_SSL_VERIFYHOST => $verifyTls ? 2 : 0,
+        ]);
+
+        $body = curl_exec($ch);
+        $errno = curl_errno($ch);
+
+        if (PHP_VERSION_ID < 80500) {
+            curl_close($ch);
+        }
+
+        if ($errno !== 0 || !is_string($body) || $body === '') {
+            return null;
+        }
+
+        return $body;
+    }
+
+    /** 4-значный год в разумных границах, иначе null. */
+    private function normalizeReleaseYear(string $raw): ?int
+    {
+        if (preg_match('/^\d{4}$/', $raw) !== 1) {
+            return null;
+        }
+
+        $year = (int) $raw;
+        if ($year < 1900 || $year > (int) date('Y') + 1) {
+            return null;
+        }
+
+        return $year;
+    }
+
+    /**
+     * Кандидаты релизов из iTunes Search API (ключ не требуется).
+     * Для кириллицы сначала country=RU, при пустом результате — без country и затем US.
+     */
+    private function searchItunesMetadata(string $artist, string $title): array
+    {
+        $term = trim($artist . ' ' . $title);
+        if ($term === '') {
+            return [];
+        }
+
+        $isCyrillic = preg_match('/[а-яА-ЯёЁ]/u', $term) === 1;
+
+        $raw = $this->fetchItunesResults($term, $isCyrillic ? 'RU' : 'US');
+        if ($raw === [] && $isCyrillic) {
+            $raw = $this->fetchItunesResults($term, '');
+            if ($raw === []) {
+                $raw = $this->fetchItunesResults($term, 'US');
+            }
+        }
+
+        $candidates = [];
+        foreach ($raw as $item) {
+            if (!is_array($item)) {
+                continue;
+            }
+
+            $album = trim((string) ($item['collectionName'] ?? ''));
+            $album = trim((string) preg_replace('/\s*-\s*Single$/i', '', $album));
+            $releaseYear = $this->normalizeReleaseYear(substr((string) ($item['releaseDate'] ?? ''), 0, 4));
+
+            if ($album === '' && $releaseYear === null) {
+                continue;
+            }
+
+            $candidates[] = [
+                'artist'       => (string) ($item['artistName'] ?? ''),
+                'title'        => (string) ($item['trackName'] ?? ''),
+                'album'        => $album,
+                'release_year' => $releaseYear,
+                'genre'        => (string) ($item['primaryGenreName'] ?? ''),
+                'artwork_url'  => (string) ($item['artworkUrl100'] ?? ''),
+                'source'       => 'iTunes',
+            ];
+        }
+
+        return $candidates;
+    }
+
+    /** Сырые results из iTunes Search API (пустой массив при недоступности API). */
+    private function fetchItunesResults(string $term, string $country): array
+    {
+        $url = 'https://itunes.apple.com/search?term=' . rawurlencode($term)
+            . '&media=music&entity=song&limit=10';
+        if ($country !== '') {
+            $url .= '&country=' . rawurlencode($country);
+        }
+
+        $data = $this->httpGetJson($url);
+        if (!$data || !isset($data['results']) || !is_array($data['results'])) {
+            return [];
+        }
+
+        return $data['results'];
+    }
+
+    /**
+     * Дополнительный кандидат из Last.fm (требуется LASTFM_API_KEY).
+     * Год берётся из track/wiki/published, при его отсутствии — из album.getInfo.
+     */
+    private function searchLastFmMetadata(string $artist, string $title): array
+    {
+        $apiKey = trim((string) getenv('LASTFM_API_KEY'));
+        if ($apiKey === '' || $artist === '' || $title === '') {
+            return [];
+        }
+
+        $data = $this->httpGetJson(
+            'https://ws.audioscrobbler.com/2.0/?method=track.getInfo'
+            . '&api_key=' . rawurlencode($apiKey)
+            . '&artist=' . rawurlencode($artist)
+            . '&track=' . rawurlencode($title)
+            . '&format=json'
+        );
+
+        $track = $data['track'] ?? null;
+        if (!is_array($track)) {
+            return [];
+        }
+
+        $albumRaw = $track['album'] ?? '';
+        $album = is_array($albumRaw)
+            ? trim((string) ($albumRaw['title'] ?? ''))
+            : trim((string) $albumRaw);
+        if ($album === '') {
+            return [];
+        }
+
+        $releaseYear = $this->normalizeReleaseYear(
+            (preg_match('/\b(19\d{2}|20\d{2})\b/', (string) ($track['wiki']['published'] ?? ''), $m) === 1) ? $m[1] : ''
+        );
+
+        if ($releaseYear === null) {
+            $albumData = $this->httpGetJson(
+                'https://ws.audioscrobbler.com/2.0/?method=album.getInfo'
+                . '&api_key=' . rawurlencode($apiKey)
+                . '&artist=' . rawurlencode($artist)
+                . '&album=' . rawurlencode($album)
+                . '&format=json'
+            );
+
+            $published = $albumData['album']['wiki']['published'] ?? '';
+            if (preg_match('/\b(19\d{2}|20\d{2})\b/', (string) $published, $m) === 1) {
+                $releaseYear = $this->normalizeReleaseYear($m[1]);
+            }
+        }
+
+        return [[
+            'artist'       => $artist,
+            'title'        => $title,
+            'album'        => $album,
+            'release_year' => $releaseYear,
+            'genre'        => '',
+            'artwork_url'  => '',
+            'source'       => 'Last.fm',
+        ]];
+    }
+
     /** Ссылки на видео принимаются только с доменов VK. */
     private const VK_URL_PATTERN = '~^https?://(?:(?:www|m|clips)\.)?(?:vk\.com|vkvideo\.ru|vk\.ru)(?::(?:80|443))?(?:[/?#]|$)~i';
 

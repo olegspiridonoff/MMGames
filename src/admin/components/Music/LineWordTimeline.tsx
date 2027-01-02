@@ -25,6 +25,15 @@ interface DragState {
   origEnd: number;
 }
 
+type LineDragMode = 'line-move' | 'line-start' | 'line-end';
+
+interface LineDragState {
+  mode: LineDragMode;
+  startX: number;
+  origStart: number;
+  origEnd: number;
+}
+
 export default function LineWordTimeline({
   line,
   lineIndex,
@@ -41,6 +50,7 @@ export default function LineWordTimeline({
   const trackRef = useRef<HTMLDivElement | null>(null);
   const [selectedWordIdx, setSelectedWordIdx] = useState<number>(0);
   const [dragState, setDragState] = useState<DragState | null>(null);
+  const [lineDrag, setLineDrag] = useState<LineDragState | null>(null);
 
   const lineStart = line.timeSec ?? 0;
   const fallbackEnd =
@@ -53,9 +63,31 @@ export default function LineWordTimeline({
       : fallbackEnd;
 
   const spanSec = Math.max(0.25, lineEnd - lineStart);
+  const lineDurationSec = Math.max(0.1, lineEnd - lineStart);
+
+  // Пока строку растягивают, окно дорожки закреплено на исходном интервале с запасом
+  // по краям — иначе шкала «ползёт» вместе со строкой и драг становится нечитаемым.
+  const dragWindow = lineDrag
+    ? (() => {
+        const origSpan = Math.max(0.25, lineDrag.origEnd - lineDrag.origStart);
+        const pad = Math.max(0.5, origSpan * 0.35);
+        return {
+          start: Math.max(0, lineDrag.origStart - pad),
+          end: lineDrag.origEnd + pad,
+        };
+      })()
+    : null;
+  const viewStart = dragWindow?.start ?? lineStart;
+  const viewEnd = dragWindow?.end ?? lineEnd;
+  const viewSpan = Math.max(0.25, viewEnd - viewStart);
 
   const [startInput, setStartInput] = useState(lineStart.toFixed(2));
   const [endInput, setEndInput] = useState(lineEnd.toFixed(2));
+  const [durationInput, setDurationInput] = useState(lineDurationSec.toFixed(2));
+
+  useEffect(() => {
+    setDurationInput(lineDurationSec.toFixed(2));
+  }, [lineDurationSec]);
 
   useEffect(() => {
     setStartInput(lineStart.toFixed(2));
@@ -105,6 +137,39 @@ export default function LineWordTimeline({
       words: nextWords,
     });
   };
+
+  const clampWordIntoSpan = (w: LrcWord, start: number, end: number): LrcWord => ({
+    ...w,
+    timeSec: Math.min(Math.max(start, w.timeSec), end - 0.01),
+    endSec:
+      w.endSec !== undefined ? Math.min(Math.max(start + 0.01, w.endSec), end) : undefined,
+  });
+
+  const commitLineSpan = (rawStart: number, rawEnd: number, shiftedWords?: LrcWord[]) => {
+    const newStart = Math.round(Math.max(0, rawStart) * 100) / 100;
+    const newEnd = Math.round(Math.max(newStart + 0.1, rawEnd) * 100) / 100;
+
+    if (line.words.length === 0) {
+      onChangeLine({ ...line, timeSec: newStart, endSec: newEnd });
+      return;
+    }
+
+    updateWords(
+      (shiftedWords ?? words).map((w) => clampWordIntoSpan(w, newStart, newEnd)),
+      newStart,
+      newEnd
+    );
+  };
+
+  const applyManualDuration = (rawStr: string) => {
+    const parsed = parseFloat(rawStr.replace(',', '.'));
+    if (Number.isNaN(parsed) || parsed <= 0) {
+      setDurationInput(lineDurationSec.toFixed(2));
+      return;
+    }
+    commitLineSpan(lineStart, lineStart + parsed);
+  };
+
   const handleDeleteWord = (idxToDelete: number) => {
     if (!canEdit || words.length <= 1) return;
     const filtered = words.filter((_, idx) => idx !== idxToDelete);
@@ -199,6 +264,60 @@ export default function LineWordTimeline({
     };
   });
 
+  useEffect(() => {
+    if (!lineDrag || !canEdit) return;
+
+    const origSpan = Math.max(0.25, lineDrag.origEnd - lineDrag.origStart);
+    const pad = Math.max(0.5, origSpan * 0.35);
+    const winStart = Math.max(0, lineDrag.origStart - pad);
+    const winEnd = lineDrag.origEnd + pad;
+
+    const handleLinePointerMove = (e: PointerEvent) => {
+      const rect = trackRef.current?.getBoundingClientRect();
+      if (!rect || rect.width <= 0) return;
+
+      const deltaSec = ((e.clientX - lineDrag.startX) / rect.width) * (winEnd - winStart);
+
+      if (lineDrag.mode === 'line-move') {
+        const newStart = Math.min(
+          Math.max(winStart, lineDrag.origStart + deltaSec),
+          winEnd - origSpan
+        );
+        const shift = newStart - lineStart;
+        commitLineSpan(
+          newStart,
+          newStart + origSpan,
+          words.map((w) => ({
+            ...w,
+            timeSec: w.timeSec + shift,
+            endSec: w.endSec !== undefined ? w.endSec + shift : undefined,
+          }))
+        );
+      } else if (lineDrag.mode === 'line-start') {
+        commitLineSpan(
+          Math.min(Math.max(winStart, lineDrag.origStart + deltaSec), lineEnd - 0.1),
+          lineEnd
+        );
+      } else {
+        commitLineSpan(
+          lineStart,
+          Math.max(Math.min(winEnd, lineDrag.origEnd + deltaSec), lineStart + 0.1)
+        );
+      }
+    };
+
+    const handleLinePointerUp = () => {
+      setLineDrag(null);
+    };
+
+    window.addEventListener('pointermove', handleLinePointerMove);
+    window.addEventListener('pointerup', handleLinePointerUp);
+    return () => {
+      window.removeEventListener('pointermove', handleLinePointerMove);
+      window.removeEventListener('pointerup', handleLinePointerUp);
+    };
+  });
+
   const handleSplitIntoWords = () => {
     updateWords(ensureWords(), lineStart, lineEnd);
   };
@@ -246,9 +365,11 @@ export default function LineWordTimeline({
     onSplitNextLine(cutPoint);
   };
   const activeWord = words[selectedWordIdx] ?? null;
+  const lineBandLeftPct = ((Math.max(lineStart, viewStart) - viewStart) / viewSpan) * 100;
+  const lineBandRightPct = ((Math.min(lineEnd, viewEnd) - viewStart) / viewSpan) * 100;
   const playheadPct =
-    currentPlaySec >= lineStart && currentPlaySec <= lineEnd
-      ? ((currentPlaySec - lineStart) / spanSec) * 100
+    currentPlaySec >= viewStart && currentPlaySec <= viewEnd
+      ? ((currentPlaySec - viewStart) / viewSpan) * 100
       : null;
 
   return (
@@ -346,6 +467,47 @@ export default function LineWordTimeline({
               </button>
             )}
           </div>
+
+          <div className="inline-flex items-center gap-1 bg-slate-800 px-2 py-1 rounded">
+            <span className="text-slate-400">Длительность:</span>
+            {canEdit && (
+              <button
+                type="button"
+                onClick={() => commitLineSpan(lineStart, lineEnd - 0.1)}
+                className="px-1.5 py-0.5 rounded bg-slate-700 hover:bg-slate-600 font-mono"
+                title="Сжать строку на 0.1с (слова сожмутся внутри)"
+              >
+                -0.1
+              </button>
+            )}
+            {canEdit ? (
+              <input
+                type="text"
+                value={durationInput}
+                onChange={(e) => setDurationInput(e.target.value)}
+                onBlur={() => applyManualDuration(durationInput)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') applyManualDuration(durationInput);
+                }}
+                className="w-16 px-1.5 py-0.5 rounded bg-slate-950 border border-slate-600 font-mono text-amber-300 text-center"
+                title="Длительность строки в секундах (Enter для применения)"
+              />
+            ) : (
+              <span className="font-mono font-bold text-amber-300 px-1">
+                {lineDurationSec.toFixed(2)}с
+              </span>
+            )}
+            {canEdit && (
+              <button
+                type="button"
+                onClick={() => commitLineSpan(lineStart, lineEnd + 0.1)}
+                className="px-1.5 py-0.5 rounded bg-slate-700 hover:bg-slate-600 font-mono"
+                title="Растянуть строку на 0.1с"
+              >
+                +0.1
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -374,13 +536,13 @@ export default function LineWordTimeline({
           )}
         </div>
       </div>
-      <div className="pt-10 relative">
+      <div className="pt-14 relative">
         <div
           ref={trackRef}
           onClick={(e) => {
             const rect = e.currentTarget.getBoundingClientRect();
             const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-            onSeek(lineStart + ratio * spanSec);
+            onSeek(viewStart + ratio * viewSpan);
           }}
           className="relative h-12 rounded-lg bg-slate-800 border border-slate-700 overflow-visible cursor-pointer"
         >
@@ -392,10 +554,10 @@ export default function LineWordTimeline({
           )}
 
           {words.map((w, wIdx) => {
-            const wStart = Math.max(lineStart, Math.min(lineEnd, w.timeSec));
-            const wEnd = Math.max(wStart + 0.01, Math.min(lineEnd, w.endSec ?? wStart + 0.25));
-            const leftPct = ((wStart - lineStart) / spanSec) * 100;
-            const widthPct = Math.max(0.8, ((wEnd - wStart) / spanSec) * 100);
+            const wStart = Math.max(viewStart, Math.min(viewEnd, w.timeSec));
+            const wEnd = Math.max(wStart + 0.01, Math.min(viewEnd, w.endSec ?? wStart + 0.25));
+            const leftPct = ((wStart - viewStart) / viewSpan) * 100;
+            const widthPct = Math.max(0.8, ((wEnd - wStart) / viewSpan) * 100);
             const isNarrow = widthPct < 9.5;
             const isSelected = wIdx === selectedWordIdx;
             const durMs = Math.round((wEnd - wStart) * 1000);
@@ -448,21 +610,78 @@ export default function LineWordTimeline({
                 )}
 
                 {isNarrow ? (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setSelectedWordIdx(wIdx);
-                    }}
-                    style={{ top: wIdx % 2 === 0 ? '-24px' : '-44px' }}
-                    className={`absolute left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded text-[10px] whitespace-nowrap shadow z-30 ${
-                      isSelected
-                        ? 'bg-amber-400 text-slate-950 font-bold'
-                        : 'bg-slate-700 text-slate-100 border border-slate-500'
-                    }`}
+                  <div
+                    style={{ top: wIdx % 2 === 0 ? '-30px' : '-54px' }}
+                    className="absolute left-1/2 -translate-x-1/2 flex flex-col items-center z-30"
                   >
-                    {w.text} ({durMs}мс)
-                  </button>
+                    <div
+                      className={`flex items-center rounded text-[10px] shadow ${
+                        isSelected
+                          ? 'bg-amber-400 text-slate-950 font-bold'
+                          : 'bg-slate-700 text-slate-100 border border-slate-500'
+                      }`}
+                    >
+                      {canEdit && (
+                        <span
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            setSelectedWordIdx(wIdx);
+                            setDragState({
+                              wordIdx: wIdx,
+                              mode: 'resize-left',
+                              startX: e.clientX,
+                              origStart: wStart,
+                              origEnd: wEnd,
+                            });
+                          }}
+                          className="px-1.5 py-0.5 cursor-ew-resize hover:bg-white/25 rounded-l border-r border-black/20"
+                          title="Растянуть левый край"
+                        >
+                          ◀
+                        </span>
+                      )}
+                      <span
+                        onPointerDown={(e) => {
+                          e.stopPropagation();
+                          setSelectedWordIdx(wIdx);
+                          if (!canEdit) return;
+                          setDragState({
+                            wordIdx: wIdx,
+                            mode: 'move',
+                            startX: e.clientX,
+                            origStart: wStart,
+                            origEnd: wEnd,
+                          });
+                        }}
+                        className={`px-1.5 py-0.5 whitespace-nowrap ${canEdit ? 'cursor-grab active:cursor-grabbing' : ''}`}
+                        title={`Перетащить слово (${durMs}мс)`}
+                      >
+                        {w.text}
+                      </span>
+                      {canEdit && (
+                        <span
+                          onPointerDown={(e) => {
+                            e.stopPropagation();
+                            setSelectedWordIdx(wIdx);
+                            setDragState({
+                              wordIdx: wIdx,
+                              mode: 'resize-right',
+                              startX: e.clientX,
+                              origStart: wStart,
+                              origEnd: wEnd,
+                            });
+                          }}
+                          className="px-1.5 py-0.5 cursor-ew-resize hover:bg-white/25 rounded-r border-l border-black/20"
+                          title="Растянуть правый край"
+                        >
+                          ▶
+                        </span>
+                      )}
+                    </div>
+                    <div
+                      className={`w-px ${wIdx % 2 === 0 ? 'h-2' : 'h-8'} ${isSelected ? 'bg-amber-400/70' : 'bg-slate-500'}`}
+                    />
+                  </div>
                 ) : (
                   <span className="truncate px-2 pointer-events-none">{w.text}</span>
                 )}
@@ -493,6 +712,71 @@ export default function LineWordTimeline({
               </div>
             );
           })}
+        </div>
+
+        <div className="relative mt-2 h-8 rounded-md bg-slate-800/90 border border-slate-700">
+          <div
+            style={{ left: `${lineBandLeftPct}%`, width: `${Math.max(0, lineBandRightPct - lineBandLeftPct)}%` }}
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              if (!canEdit) return;
+              setLineDrag({
+                mode: 'line-move',
+                startX: e.clientX,
+                origStart: lineStart,
+                origEnd: lineEnd,
+              });
+            }}
+            className={`absolute top-0 bottom-0 rounded bg-emerald-400/15 border border-emerald-400/45 flex items-center justify-center ${
+              canEdit ? 'cursor-grab active:cursor-grabbing' : ''
+            }`}
+            title={
+              canEdit
+                ? 'Перетащить всю строку по таймлайну (длительность сохраняется)'
+                : undefined
+            }
+          >
+            <span className="pointer-events-none text-[10px] font-semibold text-emerald-200 whitespace-nowrap">
+              {formatLrcTag(lineStart)} → {formatLrcTag(lineEnd)} · {lineDurationSec.toFixed(2)}с
+            </span>
+          </div>
+
+          {canEdit && (
+            <>
+              <div
+                style={{ left: `${lineBandLeftPct}%` }}
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  setLineDrag({
+                    mode: 'line-start',
+                    startX: e.clientX,
+                    origStart: lineStart,
+                    origEnd: lineEnd,
+                  });
+                }}
+                className="absolute top-0 bottom-0 w-5 z-20 flex items-center justify-center rounded-l bg-emerald-500 text-slate-950 text-[10px] font-bold cursor-ew-resize hover:bg-emerald-400"
+                title="Потянуть начало строки"
+              >
+                ◀
+              </div>
+              <div
+                style={{ left: `calc(${lineBandRightPct}% - 20px)` }}
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  setLineDrag({
+                    mode: 'line-end',
+                    startX: e.clientX,
+                    origStart: lineStart,
+                    origEnd: lineEnd,
+                  });
+                }}
+                className="absolute top-0 bottom-0 w-5 z-20 flex items-center justify-center rounded-r bg-emerald-500 text-slate-950 text-[10px] font-bold cursor-ew-resize hover:bg-emerald-400"
+                title="Потянуть конец строки"
+              >
+                ▶
+              </div>
+            </>
+          )}
         </div>
       </div>
 

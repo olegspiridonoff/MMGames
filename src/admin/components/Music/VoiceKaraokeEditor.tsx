@@ -85,6 +85,8 @@ export default function VoiceKaraokeEditor({
 
   const [previewMode, setPreviewMode] = useState<'full' | 'minus' | 'video'>('full');
   const [expandedTimelineIdx, setExpandedTimelineIdx] = useState<number | null>(null);
+  const [editingLineTextIdx, setEditingLineTextIdx] = useState<number | null>(null);
+  const [editingLineTextDraft, setEditingLineTextDraft] = useState('');
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -104,6 +106,8 @@ export default function VoiceKaraokeEditor({
     setLines(parseEnhancedLrc(initialSubtitleContent));
     setActiveCursor(0);
     setExpandedTimelineIdx(null);
+    setEditingLineTextIdx(null);
+    setEditingLineTextDraft('');
   }, [initialSubtitleContent]);
 
   const getActiveMediaEl = (): HTMLMediaElement | null =>
@@ -386,6 +390,8 @@ export default function VoiceKaraokeEditor({
     setLines(parsed);
     setActiveCursor(0);
     setExpandedTimelineIdx(null);
+    setEditingLineTextIdx(null);
+    setEditingLineTextDraft('');
     setRawTextMode(false);
   };
 
@@ -458,6 +464,69 @@ export default function VoiceKaraokeEditor({
     }
   };
 
+  const handleInsertLineAfter = (afterIdx: number) => {
+    const newLine: LrcLine = { timeSec: null, endSec: null, text: 'Новая строка', words: [] };
+    const insertIdx = lines.length === 0 ? 0 : Math.min(afterIdx + 1, lines.length);
+
+    setLines((prev) => {
+      if (prev.length === 0) return [newLine];
+      const next = [...prev];
+      next.splice(Math.min(afterIdx + 1, prev.length), 0, newLine);
+      return next;
+    });
+    setActiveCursor(insertIdx);
+    setExpandedTimelineIdx(null);
+  };
+
+  const handleDeleteLine = (idxToDelete: number) => {
+    if (idxToDelete < 0 || idxToDelete >= lines.length) return;
+
+    const nextLines = lines.filter((_, i) => i !== idxToDelete);
+    setLines(nextLines);
+    setActiveCursor(Math.max(0, Math.min(idxToDelete, nextLines.length - 1)));
+
+    setExpandedTimelineIdx((prev) => {
+      if (prev === null) return null;
+      if (prev === idxToDelete) return null;
+      return prev > idxToDelete ? prev - 1 : prev;
+    });
+
+    if (editingLineTextIdx === idxToDelete) {
+      setEditingLineTextIdx(null);
+      setEditingLineTextDraft('');
+    } else if (editingLineTextIdx !== null && editingLineTextIdx > idxToDelete) {
+      setEditingLineTextIdx(editingLineTextIdx - 1);
+    }
+  };
+
+  const startEditLineText = (idx: number) => {
+    setEditingLineTextIdx(idx);
+    setEditingLineTextDraft(lines[idx]?.text ?? '');
+  };
+
+  const cancelEditLineText = () => {
+    setEditingLineTextIdx(null);
+    setEditingLineTextDraft('');
+  };
+
+  const saveEditedLineText = () => {
+    const idx = editingLineTextIdx;
+    if (idx === null) return;
+    const current = lines[idx];
+    if (!current) {
+      cancelEditLineText();
+      return;
+    }
+
+    const nextText = editingLineTextDraft.trim();
+    if (nextText !== current.text) {
+      setLines((prev) =>
+        prev.map((item, i) => (i === idx ? { ...item, text: nextText, words: [] } : item))
+      );
+    }
+    cancelEditLineText();
+  };
+
   const handleSeekToLine = (sec: number | null) => {
     const media = getActiveMediaEl();
     if (sec === null || !media) return;
@@ -489,6 +558,8 @@ export default function VoiceKaraokeEditor({
     setRawDraft(initialSubtitleContent || '');
     setLines(parseEnhancedLrc(initialSubtitleContent));
     setExpandedTimelineIdx(null);
+    setEditingLineTextIdx(null);
+    setEditingLineTextDraft('');
     setRawTextMode(false);
   };
 
@@ -1016,6 +1087,14 @@ export default function VoiceKaraokeEditor({
                     >
                       В начало списка
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => handleInsertLineAfter(activeCursor)}
+                      className="px-3 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-sm shadow"
+                      title={`Вставить пустую строку после текущей #${activeCursor + 1}`}
+                    >
+                      ➕ Добавить строку
+                    </button>
                   </div>
                 )}
               </div>
@@ -1027,7 +1106,19 @@ export default function VoiceKaraokeEditor({
 
             {lines.length === 0 ? (
               <div className="text-xs text-gray-400 py-4 text-center border rounded-lg">
-                Текст песни пока пуст. Нажмите «✏️ Вставить / править текст» или запустите ИИ-синхронизацию.
+                <p className="mb-2">
+                  Текст песни пока пуст. Нажмите «✏️ Вставить / править текст» или запустите ИИ-синхронизацию.
+                </p>
+                {canEdit && (
+                  <button
+                    type="button"
+                    onClick={() => handleInsertLineAfter(0)}
+                    className="px-3.5 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-sm shadow"
+                    title="Добавить первую строку текста"
+                  >
+                    ➕ Добавить первую строку
+                  </button>
+                )}
               </div>
             ) : (
               <div className="max-h-[34rem] overflow-y-auto border rounded-lg divide-y bg-white">
@@ -1105,7 +1196,29 @@ export default function VoiceKaraokeEditor({
                               пословно ({line.words.length})
                             </span>
                           )}
-                          <span className="truncate">{line.text}</span>
+                          {canEdit && editingLineTextIdx === idx ? (
+                            <input
+                              type="text"
+                              autoFocus
+                              value={editingLineTextDraft}
+                              onChange={(e) => setEditingLineTextDraft(e.target.value)}
+                              onClick={(e) => e.stopPropagation()}
+                              onBlur={saveEditedLineText}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  saveEditedLineText();
+                                } else if (e.key === 'Escape') {
+                                  e.preventDefault();
+                                  cancelEditLineText();
+                                }
+                              }}
+                              className="min-w-0 flex-1 px-2 py-0.5 rounded border border-indigo-400 bg-white text-sm text-slate-900 outline-none focus:border-indigo-600"
+                              title="Enter — сохранить, Escape — отменить"
+                            />
+                          ) : (
+                            <span className="truncate">{line.text}</span>
+                          )}
                         </div>
 
                         <div className="flex items-center gap-1.5 shrink-0">
@@ -1137,6 +1250,45 @@ export default function VoiceKaraokeEditor({
                               title="Сбросить таймкод"
                             >
                               ✕
+                            </button>
+                          )}
+                          {canEdit && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                startEditLineText(idx);
+                              }}
+                              className="text-xs text-gray-400 hover:text-indigo-600 px-1"
+                              title="Изменить текст строки"
+                            >
+                              ✏️
+                            </button>
+                          )}
+                          {canEdit && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleInsertLineAfter(idx);
+                              }}
+                              className="text-xs text-gray-400 hover:text-emerald-600 px-1"
+                              title="Вставить пустую строку ниже"
+                            >
+                              ➕
+                            </button>
+                          )}
+                          {canEdit && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleDeleteLine(idx);
+                              }}
+                              className="text-xs text-gray-400 hover:text-red-600 px-1"
+                              title="Удалить строку из текста"
+                            >
+                              🗑
                             </button>
                           )}
                         </div>
